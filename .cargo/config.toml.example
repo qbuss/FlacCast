@@ -1,0 +1,8 @@
+# Copy this file to `.cargo/config.toml` (or run `.\build-all.ps1` which generates it automatically)
+# and update the path to match your local Android NDK installation.
+
+[target.aarch64-linux-android]
+linker = "C:\\Users\\<YOUR_USER>\\AppData\\Local\\Android\\Sdk\\ndk\\<NDK_VERSION>\\toolchains\\llvm\\prebuilt\\windows-x86_64\\bin\\aarch64-linux-android29-clang.cmd"
+
+[target.armv7-linux-androideabi]
+linker = "C:\\Users\\<YOUR_USER>\\AppData\\Local\\Android\\Sdk\\ndk\\<NDK_VERSION>\\toolchains\\llvm\\prebuilt\\windows-x86_64\\bin\\armv7a-linux-androideabi29-clang.cmd"

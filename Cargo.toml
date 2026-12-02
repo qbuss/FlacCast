@@ -1,0 +1,13 @@
+[workspace]
+members = [
+    "crates/flaccast-core",
+    "crates/flaccast-pc",
+    "crates/flaccast-android",
+]
+resolver = "2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

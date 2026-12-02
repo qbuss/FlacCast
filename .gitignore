@@ -1,0 +1,68 @@
+# ============================================================================
+# Compiled binaries & build artifacts
+# ============================================================================
+/target/
+/dist/
+*.exe
+*.dll
+*.pdb
+*.so
+*.dylib
+*.a
+*.apk
+*.aab
+*.dex
+
+# ============================================================================
+# Android / Gradle build caches & generated native libs
+# ============================================================================
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/app/src/main/jniLibs/
+/android/captures/
+/android/.cxx/
+/android/.externalNativeBuild/
+
+# ============================================================================
+# Machine-specific paths & local environment configs (never commit!)
+# ============================================================================
+/.cargo/config.toml
+/android/local.properties
+.env
+.env.*
+
+# ============================================================================
+# Private cryptographic keys, trust stores, and signing keystores
+# ============================================================================
+.flaccast/
+identity.key
+trusted_peers.txt
+*.key
+*.pem
+*.p12
+*.jks
+*.keystore
+
+# ============================================================================
+# Logs, temporary files, and recorded audio captures
+# ============================================================================
+/recordings/
+/logs/
+*.log
+*.tmp
+*.bak
+*.swp
+*.flac
+*.wav
+*.pcm
+
+# ============================================================================
+# IDE & OS clutter
+# ============================================================================
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+Desktop.ini
