@@ -1,0 +1,13 @@
+[package]
+name = "flaccast-core"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+md-5 = "0.10"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+sha2 = "0.10"
+
+[dev-dependencies]
+claxon = "0.4"
