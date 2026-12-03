@@ -218,7 +218,7 @@ fn find_capture_device(kind: CaptureKind, name: Option<&str>) -> Result<Device, 
                 }
             }
             host.default_output_device()
-                .ok_or_else(|| "Nie znaleziono urządzenia wyjściowego do przechwytywania Loopback".into())
+                .ok_or_else(|| "No output device found for Loopback capture".into())
         }
         CaptureKind::Microphone => {
             if let Some(wanted) = name {
@@ -231,7 +231,7 @@ fn find_capture_device(kind: CaptureKind, name: Option<&str>) -> Result<Device, 
                 }
             }
             host.default_input_device()
-                .ok_or_else(|| "Nie znaleziono mikrofonu / wejścia audio".into())
+                .ok_or_else(|| "No microphone / audio input device found".into())
         }
     }
 }
@@ -265,7 +265,7 @@ fn start_process_loopback_capture(
                 Ok(c) => c,
                 Err(e) => {
                     let _ = init_tx.send(Err(format!(
-                        "Windows Process Loopback nie zadziałał (wymagany Windows 10 2004+ / 11): {e}"
+                        "Windows Process Loopback failed (requires Windows 10 2004+ / 11): {e}"
                     )));
                     return;
                 }
@@ -278,14 +278,14 @@ fn start_process_loopback_capture(
             if let Err(e) =
                 audio_client.initialize_client(&desired_format, &wasapi::Direction::Capture, &mode)
             {
-                let _ = init_tx.send(Err(format!("Błąd inicjalizacji Process Loopback: {e}")));
+                let _ = init_tx.send(Err(format!("Process Loopback init failed: {e}")));
                 return;
             }
 
             let h_event = match audio_client.set_get_eventhandle() {
                 Ok(h) => h,
                 Err(e) => {
-                    let _ = init_tx.send(Err(format!("Błąd event handle WASAPI: {e}")));
+                    let _ = init_tx.send(Err(format!("WASAPI event handle error: {e}")));
                     return;
                 }
             };
@@ -293,13 +293,13 @@ fn start_process_loopback_capture(
             let capture_client = match audio_client.get_audiocaptureclient() {
                 Ok(c) => c,
                 Err(e) => {
-                    let _ = init_tx.send(Err(format!("Błąd IAudioCaptureClient: {e}")));
+                    let _ = init_tx.send(Err(format!("IAudioCaptureClient error: {e}")));
                     return;
                 }
             };
 
             if let Err(e) = audio_client.start_stream() {
-                let _ = init_tx.send(Err(format!("Błąd start_stream Process Loopback: {e}")));
+                let _ = init_tx.send(Err(format!("Process Loopback start_stream failed: {e}")));
                 return;
             }
 
@@ -352,7 +352,7 @@ fn start_process_loopback_capture(
         Err(_) => {
             stop.store(true, Ordering::Relaxed);
             let _ = handle.join();
-            Err("Przekroczono czas inicjalizacji Windows Process Loopback".into())
+            Err("Timed out initializing Windows Process Loopback".into())
         }
     }
 }
@@ -361,10 +361,10 @@ impl SenderHandle {
     pub fn start(cfg: SenderConfig, shared: Arc<SenderShared>) -> Result<Self, String> {
         let target_addr: SocketAddr = format!("{}:{}", cfg.target_ip.trim(), cfg.target_port)
             .parse()
-            .map_err(|e| format!("Nieprawidłowy adres docelowy {}:{}: {e}", cfg.target_ip, cfg.target_port))?;
+            .map_err(|e| format!("Invalid target address {}:{}: {e}", cfg.target_ip, cfg.target_port))?;
 
         let socket = UdpSocket::bind("0.0.0.0:0")
-            .map_err(|e| format!("Nie udało się utworzyć gniazda UDP: {e}"))?;
+            .map_err(|e| format!("Failed to create UDP socket: {e}"))?;
         let _ = socket.set_nonblocking(true);
 
         let stop = Arc::new(AtomicBool::new(false));
@@ -375,7 +375,7 @@ impl SenderHandle {
                 let cap_thread = start_process_loopback_capture(tx_chan, stop.clone())?;
                 (
                     CaptureBackend::ProcessLoopback(Some(cap_thread)),
-                    "Windows Process Loopback (BEZ Equalizer APO)".to_string(),
+                    "Windows Process Loopback (Bypass Equalizer APO)".to_string(),
                     48000u32,
                     2u8,
                 )
@@ -387,10 +387,10 @@ impl SenderHandle {
                 let supported_cfg = match cfg.capture_kind {
                     CaptureKind::EndpointLoopback | CaptureKind::ProcessLoopbackBypassApo => device
                         .default_output_config()
-                        .map_err(|e| format!("Błąd odczytu formatu Loopback: {e}"))?,
+                        .map_err(|e| format!("Failed to read Loopback format: {e}"))?,
                     CaptureKind::Microphone => device
                         .default_input_config()
-                        .map_err(|e| format!("Błąd odczytu formatu mikrofonu: {e}"))?,
+                        .map_err(|e| format!("Failed to read microphone format: {e}"))?,
                 };
 
                 let sample_format = supported_cfg.sample_format();
@@ -422,7 +422,7 @@ impl SenderHandle {
                 )?;
                 stream
                     .play()
-                    .map_err(|e| format!("Nie udało się uruchomić przechwytywania audio: {e}"))?;
+                    .map_err(|e| format!("Failed to start audio capture: {e}"))?;
                 (CaptureBackend::Cpal(stream), dev_name, cap_sr, out_channels)
             }
         };
@@ -507,7 +507,7 @@ fn build_capture_stream(
                 err_fn,
                 None,
             )
-            .map_err(|e| format!("Błąd otwarcia strumienia capture (F32): {e}")),
+            .map_err(|e| format!("Failed to open capture stream (F32): {e}")),
         SampleFormat::I16 => device
             .build_input_stream(
                 config,
@@ -532,7 +532,7 @@ fn build_capture_stream(
                 err_fn,
                 None,
             )
-            .map_err(|e| format!("Błąd otwarcia strumienia capture (I16): {e}")),
+            .map_err(|e| format!("Failed to open capture stream (I16): {e}")),
         SampleFormat::U16 => device
             .build_input_stream(
                 config,
@@ -557,8 +557,8 @@ fn build_capture_stream(
                 err_fn,
                 None,
             )
-            .map_err(|e| format!("Błąd otwarcia strumienia capture (U16): {e}")),
-        other => Err(format!("Nieobsługiwany format próbek capture: {other:?}")),
+            .map_err(|e| format!("Failed to open capture stream (U16): {e}")),
+        other => Err(format!("Unsupported capture sample format: {other:?}")),
     }
 }
 

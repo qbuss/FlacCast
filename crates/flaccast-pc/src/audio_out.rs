@@ -87,17 +87,17 @@ fn find_device(name: Option<&str>) -> Result<Device, String> {
         }
     }
     host.default_output_device()
-        .ok_or_else(|| "Nie znaleziono urządzenia wyjściowego audio".to_string())
+        .ok_or_else(|| "No audio output device found".to_string())
 }
 
 impl AudioOutput {
     pub fn open(device_name: Option<&str>, state: Arc<OutputState>) -> Result<Self, String> {
         let device = find_device(device_name)?;
-        let actual_name = device.name().unwrap_or_else(|_| "Domyślne audio".to_string());
+        let actual_name = device.name().unwrap_or_else(|_| "Default Audio".to_string());
 
         let default_cfg = device
             .default_output_config()
-            .map_err(|e| format!("Błąd konfiguracji audio: {e}"))?;
+            .map_err(|e| format!("Audio config error: {e}"))?;
 
         let sample_format = default_cfg.sample_format();
         let channels = default_cfg.channels();
@@ -129,7 +129,7 @@ impl AudioOutput {
 
         stream
             .play()
-            .map_err(|e| format!("Nie udało się uruchomić strumienia audio: {e}"))?;
+            .map_err(|e| format!("Failed to start audio stream: {e}"))?;
 
         state.active_dac_sr.store(actual_sr, Ordering::Relaxed);
 
@@ -262,6 +262,6 @@ fn build_stream(
                 )
                 .map_err(|e| e.to_string())
         }
-        other => Err(format!("Nieobsługiwany format próbek: {other:?}")),
+        other => Err(format!("Unsupported sample format: {other:?}")),
     }
 }

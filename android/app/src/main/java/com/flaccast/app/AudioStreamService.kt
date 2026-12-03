@@ -27,7 +27,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 data class StreamTelemetry(
     val running: Boolean = false,
-    val status: String = "Gotowy do streamowania.",
+    val status: String = "Ready to stream.",
     val packetsSent: Long = 0,
     val netKbps: Double = 0.0,
     val rawKbps: Double = 0.0,
@@ -72,7 +72,7 @@ class AudioStreamService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                stopStreaming("Zatrzymano stream.")
+                stopStreaming("Stream stopped.")
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -116,7 +116,7 @@ class AudioStreamService : Service() {
         }
 
         val notif = buildNotification(
-            if (systemAudio) "Stream audio systemu -> $ip:$port" else "Stream mikrofonu -> $ip:$port"
+            if (systemAudio) "Streaming system audio -> $ip:$port" else "Streaming microphone -> $ip:$port"
         )
         startForeground(NOTIF_ID, notif, fgsType)
 
@@ -142,13 +142,13 @@ class AudioStreamService : Service() {
         val record = try {
             if (systemAudio) {
                 if (projCode != Activity.RESULT_OK || projData == null) {
-                    failAndStop("Brak zgody MediaProjection na przechwytywanie audio systemu.")
+                    failAndStop("MediaProjection permission denied for system audio capture.")
                     return
                 }
                 val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                 val proj = mgr.getMediaProjection(projCode, projData)
                 if (proj == null) {
-                    failAndStop("Nie udało się uruchomić MediaProjection.")
+                    failAndStop("Failed to start MediaProjection.")
                     return
                 }
                 mediaProjection = proj
@@ -168,20 +168,20 @@ class AudioStreamService : Service() {
                 createLowLatencyMicRecord(audioFormat, bufferBytes)
             }
         } catch (e: Exception) {
-            failAndStop("Błąd inicjalizacji audio: ${e.message}")
+            failAndStop("Audio initialization error: ${e.message}")
             return
         }
 
         if (record.state != AudioRecord.STATE_INITIALIZED) {
             record.release()
-            failAndStop("AudioRecord nie został zainicjalizowany (sprawdź uprawnienia).")
+            failAndStop("AudioRecord failed to initialize (check audio permissions).")
             return
         }
 
         val handle = NativeStreamer.nativeStart(ip, port, useFlac, SAMPLE_RATE, channels, blockSize)
         if (handle == 0L) {
             record.release()
-            failAndStop("Nieprawidłowy adres docelowy: $ip:$port")
+            failAndStop("Invalid target address: $ip:$port")
             return
         }
 
@@ -190,16 +190,16 @@ class AudioStreamService : Service() {
         acquireLowLatencyLocks()
 
         val modeLabel = buildString {
-            append(if (systemAudio) "System Audio (Stereo)" else "Mikrofon (Mono)")
+            append(if (systemAudio) "System Audio (Stereo)" else "Microphone (Mono)")
             append(" • ")
             append(if (useFlac) "FLAC" else "PCM")
-            append(" • $blockSize próbek")
+            append(" • $blockSize samples")
         }
 
         running.set(true)
         telemetry = StreamTelemetry(
             running = true,
-            status = "Nadawanie do $ip:$port",
+            status = "Streaming to $ip:$port",
             modeLabel = modeLabel
         )
 
@@ -249,7 +249,7 @@ class AudioStreamService : Service() {
                     }
                 }
             } catch (e: Exception) {
-                telemetry = telemetry.copy(running = false, status = "Błąd strumienia: ${e.message}")
+                telemetry = telemetry.copy(running = false, status = "Stream error: ${e.message}")
             }
         }, "flaccast-audio-capture").also { it.start() }
     }
@@ -275,7 +275,7 @@ class AudioStreamService : Service() {
             } catch (_: Exception) {
             }
         }
-        throw IllegalStateException("Nie udało się otworzyć mikrofonu")
+        throw IllegalStateException("Failed to open microphone")
     }
 
     private fun acquireLowLatencyLocks() {
@@ -294,7 +294,7 @@ class AudioStreamService : Service() {
             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
             wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "FlacCast:StreamWake")?.apply {
                 setReferenceCounted(false)
-                acquire(6 * 60 * 60 * 1000L) // max 6h safety cap
+                acquire(6 * 60 * 60 * 1000L)
             }
         } catch (_: Exception) {
         }
@@ -356,7 +356,7 @@ class AudioStreamService : Service() {
     }
 
     override fun onDestroy() {
-        stopStreaming("Zatrzymano stream.")
+        stopStreaming("Stream stopped.")
         super.onDestroy()
     }
 
@@ -390,12 +390,12 @@ class AudioStreamService : Service() {
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("FlacCast aktywny")
+            .setContentTitle("FlacCast Active")
             .setContentText(text)
             .setSmallIcon(R.drawable.ic_launcher_fg)
             .setOngoing(true)
             .setContentIntent(openPending)
-            .addAction(0, "Zatrzymaj", stopPending)
+            .addAction(0, "Stop", stopPending)
             .build()
     }
 }

@@ -158,7 +158,7 @@ impl PcControlBridge {
                                 Ok(h) => {
                                     current_tx = Some(h);
                                     let _ = reply.send(Ok(format!(
-                                        "Wysyłanie PC -> {}:{}",
+                                        "Streaming PC -> {}:{}",
                                         cfg.target_ip, cfg.target_port
                                     )));
                                 }
@@ -209,15 +209,15 @@ impl PcControlBridge {
             .map_err(|_| "Audio manager thread disconnected".to_string())?;
         let (actual, sr) = rep_rx
             .recv_timeout(Duration::from_secs(4))
-            .map_err(|_| "Timeout otwierania urządzenia audio".to_string())??;
+            .map_err(|_| "Timed out opening audio device".to_string())??;
         *self.selected_device.lock() = actual.clone();
-        Ok(format!("Wyjście audio: {actual} ({sr} Hz)"))
+        Ok(format!("Audio output: {actual} ({sr} Hz)"))
     }
 
     pub fn start_sending(&self) -> Result<String, String> {
         let cfg = self.tx_cfg.lock().clone();
         if cfg.target_ip.trim().is_empty() {
-            return Err("Brak docelowego IP telefonu".into());
+            return Err("No target receiver IP configured".into());
         }
         let dev_name = match cfg.capture_kind {
             CaptureKind::ProcessLoopbackBypassApo => None,
@@ -258,7 +258,7 @@ impl PcControlBridge {
             .map_err(|_| "Audio manager thread disconnected".to_string())?;
         let msg = rep_rx
             .recv_timeout(Duration::from_secs(5))
-            .map_err(|_| "Timeout uruchamiania nadajnika PC".to_string())??;
+            .map_err(|_| "Timed out starting PC sender".to_string())??;
         self.tx_active.store(true, Ordering::Relaxed);
         *self.mode.lock() = PcMode::Send;
         Ok(msg)
@@ -329,7 +329,7 @@ pub struct ReceiverHandle {
 impl ReceiverHandle {
     pub fn start(port: u16, ctrl_bridge: Arc<PcControlBridge>) -> Result<Self, String> {
         let socket = UdpSocket::bind(("0.0.0.0", port))
-            .map_err(|e| format!("Nie można otworzyć portu UDP {port}: {e}"))?;
+            .map_err(|e| format!("Failed to bind UDP port {port}: {e}"))?;
         socket
             .set_read_timeout(Some(Duration::from_millis(80)))
             .map_err(|e| e.to_string())?;
@@ -414,7 +414,7 @@ fn start_recording_shared(
     };
 
     let writer = FlacFileWriter::create(&path, sr, ch, bs)
-        .map_err(|e| format!("Nie udało się utworzyć pliku .flac: {e}"))?;
+        .map_err(|e| format!("Failed to create .flac file: {e}"))?;
 
     *recorder.lock() = Some(RecorderState {
         writer,
@@ -444,7 +444,7 @@ fn stop_recording_shared(
         let total = rec
             .writer
             .finish()
-            .map_err(|e| format!("Błąd zapisu nagłówka .flac: {e}"))?;
+            .map_err(|e| format!("Failed to finalize .flac header: {e}"))?;
         Ok(Some((rec.path, total)))
     } else {
         Ok(None)
@@ -551,12 +551,12 @@ fn handle_authorized_commands(
                 if val == "send" {
                     *ctrl.mode.lock() = PcMode::Send;
                     *ctrl.last_remote_notice.lock() =
-                        Some(format!("[{peer_name}] przełączył PC na tryb WYSYŁAJ"));
+                        Some(format!("[{peer_name}] switched PC to SEND mode"));
                 } else if val == "receive" {
                     ctrl.stop_sending();
                     *ctrl.mode.lock() = PcMode::Receive;
                     *ctrl.last_remote_notice.lock() =
-                        Some(format!("[{peer_name}] przełączył PC na tryb ODBIERAJ"));
+                        Some(format!("[{peer_name}] switched PC to RECEIVE mode"));
                 }
             }
             "tx_target" => {
@@ -589,7 +589,7 @@ fn handle_authorized_commands(
                     want_restart_tx = true;
                 }
                 *ctrl.last_remote_notice.lock() =
-                    Some(format!("[{peer_name}] zmienił źródło wysyłki PC: {val}"));
+                    Some(format!("[{peer_name}] changed PC send source: {val}"));
             }
             "tx_codec" => {
                 let use_flac = val != "pcm";
@@ -613,7 +613,7 @@ fn handle_authorized_commands(
                 if let Ok(pct) = val.parse::<f32>() {
                     ctrl.tx_shared.set_gain((pct / 100.0).clamp(0.0, 2.0));
                     *ctrl.last_remote_notice.lock() =
-                        Some(format!("[{peer_name}] ustawił wzmocnienie wysyłki PC: {:.0}%", pct.clamp(0.0, 200.0)));
+                        Some(format!("[{peer_name}] set PC send gain: {:.0}%", pct.clamp(0.0, 200.0)));
                 }
             }
             "tx_start" => {
@@ -623,7 +623,7 @@ fn handle_authorized_commands(
                 if let Ok(pct) = val.parse::<f32>() {
                     ctrl.out_state.set_gain((pct / 100.0).clamp(0.0, 2.0));
                     *ctrl.last_remote_notice.lock() = Some(format!(
-                        "[{peer_name}] ustawił głośność PC: {:.0}%",
+                        "[{peer_name}] set PC volume: {:.0}%",
                         pct.clamp(0.0, 200.0)
                     ));
                 }
@@ -632,9 +632,9 @@ fn handle_authorized_commands(
                 let m = val == "1" || val.eq_ignore_ascii_case("true");
                 ctrl.out_state.muted.store(m, Ordering::Relaxed);
                 *ctrl.last_remote_notice.lock() = Some(if m {
-                    format!("[{peer_name}] wyciszył PC")
+                    format!("[{peer_name}] muted PC")
                 } else {
-                    format!("[{peer_name}] włączył dźwięk PC")
+                    format!("[{peer_name}] unmuted PC")
                 });
             }
             "latency" => {
@@ -642,7 +642,7 @@ fn handle_authorized_commands(
                     let clamped = ms.clamp(5.0, 120.0);
                     ctrl.out_state.jitter.lock().set_target_latency_ms(clamped);
                     *ctrl.last_remote_notice.lock() =
-                        Some(format!("[{peer_name}] ustawił bufor PC: {:.0} ms", clamped));
+                        Some(format!("[{peer_name}] set PC buffer: {:.0} ms", clamped));
                 }
             }
             "auto_jitter" => {
@@ -653,7 +653,7 @@ fn handle_authorized_commands(
                 if !val.is_empty() {
                     match ctrl.switch_output_device(val) {
                         Ok(msg) => *ctrl.last_remote_notice.lock() = Some(format!("[{peer_name}] {msg}")),
-                        Err(e) => *ctrl.last_remote_notice.lock() = Some(format!("Błąd przełączania DAC: {e}")),
+                        Err(e) => *ctrl.last_remote_notice.lock() = Some(format!("DAC switch error: {e}")),
                     }
                 }
             }
@@ -665,11 +665,11 @@ fn handle_authorized_commands(
                 if want {
                     if let Ok(p) = start_recording_shared(stats, recorder, None) {
                         *ctrl.last_remote_notice.lock() =
-                            Some(format!("[{peer_name}] uruchomił nagrywanie: {}", p.display()));
+                            Some(format!("[{peer_name}] started recording: {}", p.display()));
                     }
                 } else if let Ok(Some((p, samples))) = stop_recording_shared(stats, recorder) {
                     *ctrl.last_remote_notice.lock() = Some(format!(
-                        "[{peer_name}] zapisał .flac: {} ({samples} próbek)",
+                        "[{peer_name}] saved .flac: {} ({samples} samples)",
                         p.display()
                     ));
                 }
@@ -684,12 +684,12 @@ fn handle_authorized_commands(
     match explicit_tx_start {
         Some(true) => match ctrl.start_sending() {
             Ok(msg) => *ctrl.last_remote_notice.lock() = Some(format!("[{peer_name}] {msg}")),
-            Err(e) => *ctrl.last_remote_notice.lock() = Some(format!("Błąd startu wysyłki PC: {e}")),
+            Err(e) => *ctrl.last_remote_notice.lock() = Some(format!("PC send start error: {e}")),
         },
         Some(false) => {
             ctrl.stop_sending();
             *ctrl.last_remote_notice.lock() =
-                Some(format!("[{peer_name}] zatrzymał wysyłanie PC"));
+                Some(format!("[{peer_name}] stopped PC streaming"));
         }
         None if want_restart_tx && ctrl.is_sending() => {
             let _ = ctrl.start_sending();
@@ -783,7 +783,7 @@ fn run_receiver_loop(
                                         source_ip: src.ip().to_string(),
                                     });
                                     *ctrl.last_remote_notice.lock() = Some(format!(
-                                        "Nowa prośba o zaufanie (Ed25519): {peer_name} [{fingerprint}]"
+                                        "New Ed25519 trust request: {peer_name} [{fingerprint}]"
                                     ));
                                 }
                                 VerifyOutcome::Rejected(_) => {}

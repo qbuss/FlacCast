@@ -360,7 +360,7 @@ class MainActivity : AppCompatActivity() {
             sendPcControlCommand("pair_request=1")
             Toast.makeText(
                 this,
-                "Trust request sent — click 'ZAUFAJ (Trust)' on your PC!",
+                "Trust request sent — click 'TRUST' on your PC!",
                 Toast.LENGTH_LONG
             ).show()
         }

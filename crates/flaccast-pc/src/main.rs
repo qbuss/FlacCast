@@ -107,21 +107,31 @@ fn parse_args() -> CliArgs {
             "--device" => out.device = it.next(),
             "--record" => out.record = it.next().map(PathBuf::from),
             "--list-devices" => {
-                println!("Dostępne urządzenia wyjściowe WASAPI (Odsłuch / Loopback):");
+                println!("Available WASAPI output devices (Playback / Endpoint Loopback):");
                 for d in list_output_devices() {
                     println!("  - {d}");
                 }
-                println!("\nDostępne urządzenia wejściowe WASAPI (Mikrofony):");
+                println!("\nAvailable WASAPI input devices (Microphones):");
                 for d in list_mic_devices() {
                     println!("  - {d}");
                 }
                 std::process::exit(0);
             }
             "--help" | "-h" => {
-                println!("FlacCast PC (Rust) — Odbiornik i Nadajnik FLAC/UDP + Ed25519 Trust");
-                println!("  flaccast-pc.exe                         (uruchamia okno GUI)");
-                println!("  flaccast-pc.exe --headless [OPCJE]      (odbiornik CLI)");
-                println!("  flaccast-pc.exe --send <IP> [OPCJE]     (wysyłanie PC -> Telefon CLI)");
+                println!("FlacCast PC (Rust) — Lossless FLAC/UDP Streamer & Receiver + Ed25519 Trust");
+                println!("Usage:");
+                println!("  flaccast-pc.exe                         (launch desktop GUI)");
+                println!("  flaccast-pc.exe --headless [OPTIONS]    (headless receiver CLI)");
+                println!("  flaccast-pc.exe --send <IP> [OPTIONS]   (headless PC -> Phone sender CLI)");
+                println!("Options:");
+                println!("  --port <PORT>          UDP port (default: 55100)");
+                println!("  --latency <MS>         Target jitter buffer in ms (default: 25)");
+                println!("  --device <NAME>        WASAPI device name");
+                println!("  --endpoint-loopback    Capture endpoint loopback (with Equalizer APO)");
+                println!("  --mic                  Capture PC microphone instead of system audio");
+                println!("  --pcm                  Send raw PCM 16-bit instead of FLAC");
+                println!("  --record <FILE>        Record incoming stream to .flac file");
+                println!("  --list-devices         List WASAPI output and input devices");
                 std::process::exit(0);
             }
             _ => {}
@@ -184,7 +194,7 @@ fn run_headless_sender(target_ip: String, args: CliArgs) {
         },
         shared.clone(),
     )
-    .expect("Nie udało się uruchomić nadajnika audio PC");
+    .expect("Failed to start PC audio sender");
 
     println!(
         "=== FlacCast PC Sender (Headless) -> {target_ip}:{} ===",
@@ -194,7 +204,7 @@ fn run_headless_sender(target_ip: String, args: CliArgs) {
         std::thread::sleep(Duration::from_secs(1));
         let st = shared.stats.lock().clone();
         println!(
-            "[TX] {} -> {} | {} Hz -> 48000 Hz | {:.0} kbps (-{:.0}%) | ping {:.1} ms | pakiety {}",
+            "[TX] {} -> {} | {} Hz -> 48000 Hz | {:.0} kbps (-{:.0}%) | ping {:.1} ms | packets {}",
             st.capture_device,
             st.target,
             st.capture_sr,
@@ -211,7 +221,7 @@ fn run_headless_receiver(args: CliArgs) {
     let trust = DeviceTrustStore::load_or_create(&config_dir(), pc_device_name());
     println!("=== FlacCast PC Receiver (Headless) ===");
     println!(
-        "IP: {} | Port UDP: {} | Klucz Ed25519: {}",
+        "IP: {} | UDP Port: {} | Ed25519 Fingerprint: {}",
         ips.join(", "),
         args.port,
         trust.fingerprint()
@@ -239,24 +249,24 @@ fn run_headless_receiver(args: CliArgs) {
     );
     match init_res {
         Ok(msg) => println!("{msg}"),
-        Err(e) => panic!("Nie udało się otworzyć urządzenia audio: {e}"),
+        Err(e) => panic!("Failed to open audio device: {e}"),
     }
     let ctrl = Arc::new(bridge);
 
-    let rx = ReceiverHandle::start(args.port, ctrl).expect("Nie udało się uruchomić odbiornika UDP");
+    let rx = ReceiverHandle::start(args.port, ctrl).expect("Failed to start UDP receiver");
 
     if let Some(rec_path) = args.record {
-        let p = rx.start_recording(Some(rec_path)).expect("Błąd nagrywania");
-        println!("Nagrywanie .flac -> {}", p.display());
+        let p = rx.start_recording(Some(rec_path)).expect("Recording error");
+        println!("Recording .flac -> {}", p.display());
     }
 
-    println!("Oczekiwanie na strumień lub zdalne komendy Ed25519 (Ctrl+C aby zatrzymać)...");
+    println!("Waiting for audio stream or Ed25519 remote commands (Ctrl+C to stop)...");
     loop {
         std::thread::sleep(Duration::from_secs(1));
         let st = rx.stats.lock().clone();
         if st.active {
             println!(
-                "[LIVE] {} | {:.0} kbps (-{:.0}%) | bufor {:.1}/{:.0} ms | rx {} | underruny {}",
+                "[LIVE] {} | {:.0} kbps (-{:.0}%) | buffer {:.1}/{:.0} ms | rx {} | underruns {}",
                 st.sender.map(|s| s.to_string()).unwrap_or_default(),
                 st.net_kbps,
                 st.compression_ratio_pct,
@@ -336,14 +346,12 @@ struct FlacCastApp {
     ctrl: Arc<PcControlBridge>,
     receiver: Option<ReceiverHandle>,
 
-    // Send tab local UI buffers synced with ctrl.tx_cfg
     tx_target_port_text: String,
     tx_mic_devices: Vec<String>,
     discovered_targets: Arc<Mutex<Vec<DiscoveredTarget>>>,
     tx_scanning: Arc<AtomicBool>,
     last_tx_scan_at: Option<Instant>,
 
-    // PC -> Phone Remote Control state
     remote_phone: Arc<Mutex<RemotePhoneState>>,
     remote_poll_busy: Arc<AtomicBool>,
     last_remote_poll: Option<Instant>,
@@ -420,7 +428,9 @@ impl FlacCastApp {
             remote_phone: Arc::new(Mutex::new(RemotePhoneState::default())),
             remote_poll_busy: Arc::new(AtomicBool::new(false)),
             last_remote_poll: None,
-            status_msg: "Gotowy — zaufane urządzenia (Ed25519) mogą przełączać PC w tle.".into(),
+            status_msg:
+                "Ready — trusted Ed25519 devices can switch PC modes and settings in the background."
+                    .into(),
             error_msg,
         }
     }
@@ -431,7 +441,7 @@ impl FlacCastApp {
         match ReceiverHandle::start(new_port, self.ctrl.clone()) {
             Ok(r) => {
                 self.receiver = Some(r);
-                self.status_msg = format!("Nasłuchiwanie na porcie UDP {new_port}");
+                self.status_msg = format!("Listening on UDP port {new_port}");
                 self.error_msg = None;
             }
             Err(e) => self.error_msg = Some(e),
@@ -489,7 +499,6 @@ impl eframe::App for FlacCastApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ctx.request_repaint_after(Duration::from_millis(33));
 
-        // Reflect remote mode changes initiated by a trusted phone
         let cur_mode = *self.ctrl.mode.lock();
         if cur_mode != self.last_observed_mode {
             self.last_observed_mode = cur_mode;
@@ -505,7 +514,6 @@ impl eframe::App for FlacCastApp {
             self.status_msg = notice;
         }
 
-        // Auto-scan LAN when on Send tab and idle
         if self.tab == UiTab::Send && !self.ctrl.is_sending() {
             let need_scan = match self.last_tx_scan_at {
                 None => true,
@@ -525,7 +533,6 @@ impl eframe::App for FlacCastApp {
             }
         }
 
-        // Poll remote phone state every 1.5s when on Send tab with a target IP
         if self.tab == UiTab::Send {
             let due = match self.last_remote_poll {
                 None => true,
@@ -557,11 +564,11 @@ impl eframe::App for FlacCastApp {
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (badge_text, badge_color) = if tx_active {
-                        ("WYSYŁANIE (PC -> TEL)", egui::Color32::from_rgb(56, 189, 248))
+                        ("SENDING (PC -> PHONE)", egui::Color32::from_rgb(56, 189, 248))
                     } else if rx_stats.active {
-                        ("LIVE STREAM (ODBIÓR)", egui::Color32::from_rgb(50, 220, 110))
+                        ("LIVE STREAM (RECEIVE)", egui::Color32::from_rgb(50, 220, 110))
                     } else {
-                        ("OCZEKIWANIE", egui::Color32::from_rgb(160, 165, 175))
+                        ("WAITING", egui::Color32::from_rgb(160, 165, 175))
                     };
                     ui.label(
                         egui::RichText::new(badge_text)
@@ -575,7 +582,7 @@ impl eframe::App for FlacCastApp {
                 });
             });
 
-            // Global Pending Trust Request Banner (visible from ANY tab!)
+            // Global Pending Trust Request Banner
             for req in &pending_reqs {
                 egui::Frame::group(ui.style())
                     .fill(egui::Color32::from_rgb(65, 45, 12))
@@ -586,7 +593,7 @@ impl eframe::App for FlacCastApp {
                         ui.horizontal(|ui| {
                             ui.label(
                                 egui::RichText::new(format!(
-                                    "[Ed25519] Zaufaj urządzeniu: {} [{}] ({})?",
+                                    "[Ed25519] Trust device: {} [{}] ({})?",
                                     req.name, req.fingerprint, req.source_ip
                                 ))
                                 .strong()
@@ -595,7 +602,7 @@ impl eframe::App for FlacCastApp {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if ui.button("Odrzuć").clicked() {
+                                    if ui.button("Deny").clicked() {
                                         self.ctrl
                                             .pending_requests
                                             .lock()
@@ -604,7 +611,7 @@ impl eframe::App for FlacCastApp {
                                     if ui
                                         .add(
                                             egui::Button::new(
-                                                egui::RichText::new("ZAUFAJ (Trust)")
+                                                egui::RichText::new("TRUST")
                                                     .strong()
                                                     .color(egui::Color32::WHITE),
                                             )
@@ -621,7 +628,7 @@ impl eframe::App for FlacCastApp {
                                             .lock()
                                             .retain(|r| r.pubkey_hex != req.pubkey_hex);
                                         self.status_msg = format!(
-                                            "Dodano zaufane urządzenie: {} [{}]",
+                                            "Trusted device added: {} [{}]",
                                             req.name, req.fingerprint
                                         );
                                     }
@@ -635,13 +642,13 @@ impl eframe::App for FlacCastApp {
             ui.horizontal(|ui| {
                 let w = ((ui.available_width() - 16.0) / 3.0).max(120.0);
                 let trust_label = if pending_reqs.is_empty() {
-                    "ZAUFANE (Ed25519)".to_string()
+                    "TRUST (Ed25519)".to_string()
                 } else {
-                    format!("ZAUFANE ({}!)", pending_reqs.len())
+                    format!("TRUST ({}!)", pending_reqs.len())
                 };
                 for (tab_id, label) in [
-                    (UiTab::Receive, "ODBIERAJ (Tel -> PC)".to_string()),
-                    (UiTab::Send, "WYSYŁAJ (PC -> Tel)".to_string()),
+                    (UiTab::Receive, "RECEIVE (Phone -> PC)".to_string()),
+                    (UiTab::Send, "SEND (PC -> Phone)".to_string()),
                     (UiTab::Trust, trust_label),
                 ] {
                     let active = self.tab == tab_id;
@@ -684,7 +691,7 @@ impl eframe::App for FlacCastApp {
                     ui.add_space(4.0);
                     if let Some(ref err) = self.error_msg {
                         ui.label(
-                            egui::RichText::new(format!("Błąd: {err}"))
+                            egui::RichText::new(format!("Error: {err}"))
                                 .color(egui::Color32::from_rgb(255, 95, 95)),
                         );
                     } else {
@@ -725,14 +732,14 @@ impl FlacCastApp {
                 let fp = self.ctrl.trust.lock().fingerprint();
                 ui.label(
                     egui::RichText::new(format!(
-                        "Adres IP tego PC (klucz Ed25519: {fp}) — telefon wykrywa automatycznie"
+                        "This PC IP Address (Ed25519 Key: {fp}) — auto-discovered by phone on LAN"
                     ))
                     .small()
                     .color(egui::Color32::from_rgb(165, 175, 190)),
                 );
                 ui.horizontal(|ui| {
                     let ip_str = if self.local_ips.is_empty() {
-                        "Nie wykryto IP LAN".to_string()
+                        "No LAN IP detected".to_string()
                     } else {
                         self.local_ips.join("  |  ")
                     };
@@ -744,7 +751,7 @@ impl FlacCastApp {
                             .color(egui::Color32::WHITE),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Zmień port").clicked() {
+                        if ui.button("Apply Port").clicked() {
                             if let Ok(p) = self.port_text.trim().parse::<u16>() {
                                 if p >= 1024 {
                                     self.restart_receiver(p);
@@ -765,7 +772,7 @@ impl FlacCastApp {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new("Wyjście Audio (WASAPI + Hermite Drift-Sync)")
+                        egui::RichText::new("Audio Output (WASAPI + Hermite Drift-Sync)")
                             .strong()
                             .color(egui::Color32::from_rgb(210, 220, 235)),
                     );
@@ -803,14 +810,14 @@ impl FlacCastApp {
                             Err(e) => self.error_msg = Some(e),
                         }
                     }
-                    if ui.button("Odśwież").clicked() {
+                    if ui.button("Refresh").clicked() {
                         *self.ctrl.devices.lock() = list_output_devices();
                     }
                 });
 
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label("Docelowy bufor (lag):");
+                    ui.label("Target Jitter Buffer:");
                     let resp = ui.add(
                         egui::Slider::new(&mut target_latency_ms, 5.0..=120.0)
                             .suffix(" ms")
@@ -829,7 +836,7 @@ impl FlacCastApp {
                     if ui
                         .checkbox(
                             &mut auto_jitter,
-                            "Auto Anti-Crackle (automatycznie tłumi skoki Wi-Fi)",
+                            "Auto Anti-Crackle (absorbs Wi-Fi jitter spikes automatically)",
                         )
                         .changed()
                     {
@@ -842,7 +849,7 @@ impl FlacCastApp {
                     if auto_jitter && (effective_latency_ms - target_latency_ms).abs() >= 1.0 {
                         ui.label(
                             egui::RichText::new(format!(
-                                "(aktywny cel: {:.0} ms)",
+                                "(active target: {:.0} ms)",
                                 effective_latency_ms
                             ))
                             .small()
@@ -852,7 +859,7 @@ impl FlacCastApp {
                 });
 
                 ui.horizontal(|ui| {
-                    ui.label("Głośność:");
+                    ui.label("Volume:");
                     let resp = ui.add(
                         egui::Slider::new(&mut volume_pct, 0.0..=200.0)
                             .suffix(" %")
@@ -864,7 +871,7 @@ impl FlacCastApp {
                     if ui
                         .selectable_label(
                             muted,
-                            if muted { "[X] Wyciszono" } else { "[ON] Dźwięk" },
+                            if muted { "[X] Muted" } else { "[ON] Sound" },
                         )
                         .clicked()
                     {
@@ -886,12 +893,12 @@ impl FlacCastApp {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new("Parametry strumienia i nagrywanie .flac")
+                        egui::RichText::new("Stream Telemetry & Lossless .flac Recording")
                             .strong()
                             .color(egui::Color32::from_rgb(210, 220, 235)),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Reset liczników").clicked() {
+                        if ui.small_button("Reset Counters").clicked() {
                             self.ctrl.out_state.jitter.lock().reset_counters();
                         }
                     });
@@ -902,17 +909,17 @@ impl FlacCastApp {
                     .spacing([24.0, 4.0])
                     .show(ui, |ui| {
                         let codec_str = match stats.codec {
-                            Some(Codec::Flac) => "FLAC (bezstratny RFC 9639)",
-                            Some(Codec::Pcm16Le) => "PCM 16-bit (surowy)",
+                            Some(Codec::Flac) => "FLAC (lossless RFC 9639)",
+                            Some(Codec::Pcm16Le) => "PCM 16-bit (raw)",
                             None => "—",
                         };
-                        ui.label("Kodek:");
+                        ui.label("Codec:");
                         ui.strong(codec_str);
                         ui.end_row();
 
-                        ui.label("Format / ramka:");
+                        ui.label("Format / frame:");
                         ui.strong(format!(
-                            "{} Hz • {} ch • {} próbek ({:.2} ms/ramka)",
+                            "{} Hz • {} ch • {} samples ({:.2} ms/frame)",
                             stats.sample_rate,
                             stats.channels,
                             stats.block_size,
@@ -920,16 +927,16 @@ impl FlacCastApp {
                         ));
                         ui.end_row();
 
-                        ui.label("Bitrate / kompresja:");
+                        ui.label("Bitrate / savings:");
                         ui.strong(format!(
-                            "{:.0} kbps (PCM: {:.0} kbps, oszczędność {:.0}%)",
+                            "{:.0} kbps (PCM: {:.0} kbps, saved {:.0}%)",
                             stats.net_kbps, stats.raw_kbps, stats.compression_ratio_pct
                         ));
                         ui.end_row();
 
-                        ui.label("Bufor / pakiety:");
+                        ui.label("Buffer / packets:");
                         ui.strong(format!(
-                            "{:.1} ms (cel {:.0} ms) • rx {} • utracone {} • underruny {}",
+                            "{:.1} ms (target {:.0} ms) • rx {} • lost {} • underruns {}",
                             stats.buffered_ms,
                             stats.effective_target_ms,
                             stats.packets_received,
@@ -938,7 +945,7 @@ impl FlacCastApp {
                         ));
                         ui.end_row();
 
-                        ui.label("Nadawca:");
+                        ui.label("Sender:");
                         ui.strong(
                             stats
                                 .sender
@@ -953,7 +960,7 @@ impl FlacCastApp {
                     if !is_recording {
                         if ui
                             .button(
-                                egui::RichText::new("[REC] Nagrywaj do pliku .flac")
+                                egui::RichText::new("[REC] Record to .flac file")
                                     .strong()
                                     .color(egui::Color32::from_rgb(255, 110, 110)),
                             )
@@ -963,7 +970,7 @@ impl FlacCastApp {
                                 match rx.start_recording(None) {
                                     Ok(p) => {
                                         self.status_msg =
-                                            format!("Nagrywanie .flac -> {}", p.display());
+                                            format!("Recording .flac -> {}", p.display());
                                         self.error_msg = None;
                                     }
                                     Err(e) => self.error_msg = Some(e),
@@ -974,7 +981,7 @@ impl FlacCastApp {
                         if ui
                             .button(
                                 egui::RichText::new(format!(
-                                    "[STOP] Zatrzymaj nagrywanie ({:.1} s)",
+                                    "[STOP] Stop Recording ({:.1} s)",
                                     stats.recorded_seconds
                                 ))
                                 .strong()
@@ -986,7 +993,7 @@ impl FlacCastApp {
                                 match rx.stop_recording() {
                                     Ok(Some((p, samples))) => {
                                         self.status_msg = format!(
-                                            "Zapisano .flac: {} ({} próbek)",
+                                            "Saved .flac: {} ({} samples)",
                                             p.display(),
                                             samples
                                         );
@@ -1023,15 +1030,15 @@ impl FlacCastApp {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new("Odbiornik w sieci (telefon w trybie RECEIVE)")
+                        egui::RichText::new("Network Receivers (Android in RECEIVE mode / PC)")
                             .strong()
                             .color(egui::Color32::from_rgb(210, 220, 235)),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let btn = egui::Button::new(if is_scanning {
-                            "Szukanie..."
+                            "Scanning..."
                         } else {
-                            "Szukaj w Wi-Fi"
+                            "Scan LAN"
                         });
                         if ui.add_enabled(!is_scanning, btn).clicked() {
                             self.trigger_lan_scan();
@@ -1042,7 +1049,7 @@ impl FlacCastApp {
                 if targets.is_empty() {
                     ui.label(
                         egui::RichText::new(
-                            "Brak wykrytych telefonów (auto-skan co 5s) — lub wpisz IP telefonu ręcznie:",
+                            "No receivers detected yet (auto-scanning every 5s) — or type IP manually:",
                         )
                         .small()
                         .color(egui::Color32::from_rgb(145, 160, 180)),
@@ -1069,14 +1076,14 @@ impl FlacCastApp {
 
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label("IP docelowe:");
+                    ui.label("Target IP:");
                     ui.add_enabled(
                         !tx_running,
                         egui::TextEdit::singleline(&mut tx_cfg.target_ip)
-                            .hint_text("np. 192.168.1.100")
+                            .hint_text("e.g. 192.168.1.100")
                             .desired_width(180.0),
                     );
-                    ui.label("Port UDP:");
+                    ui.label("UDP Port:");
                     if ui
                         .add_enabled(
                             !tx_running,
@@ -1099,7 +1106,7 @@ impl FlacCastApp {
             .inner_margin(12.0)
             .show(ui, |ui| {
                 ui.label(
-                    egui::RichText::new("Źródło dźwięku z komputera (WASAPI)")
+                    egui::RichText::new("PC Audio Capture Source (WASAPI)")
                         .strong()
                         .color(egui::Color32::from_rgb(210, 220, 235)),
                 );
@@ -1108,18 +1115,18 @@ impl FlacCastApp {
                     ui.radio_value(
                         &mut tx_cfg.capture_kind,
                         CaptureKind::ProcessLoopbackBypassApo,
-                        "Dźwięk z PC — BEZ Equalizer APO (czysty, Process Loopback)",
+                        "PC Audio — Bypass Equalizer APO (clean, Process Loopback)",
                     );
                     ui.horizontal(|ui| {
                         ui.radio_value(
                             &mut tx_cfg.capture_kind,
                             CaptureKind::EndpointLoopback,
-                            "Dźwięk z wyjścia DAC (z Equalizer APO)",
+                            "DAC Output Loopback (includes Equalizer APO)",
                         );
                         ui.radio_value(
                             &mut tx_cfg.capture_kind,
                             CaptureKind::Microphone,
-                            "Mikrofon PC",
+                            "PC Microphone",
                         );
                     });
 
@@ -1127,7 +1134,7 @@ impl FlacCastApp {
                         CaptureKind::ProcessLoopbackBypassApo => {
                             ui.label(
                                 egui::RichText::new(
-                                    "Omija Equalizer APO oraz głośność/wyciszenie głośników PC — czyste 48 kHz.",
+                                    "Bypasses Equalizer APO (SFX/MFX/EFX) and PC master volume/mute — clean 48 kHz audio.",
                                 )
                                 .small()
                                 .color(egui::Color32::from_rgb(100, 220, 175)),
@@ -1147,7 +1154,7 @@ impl FlacCastApp {
                                             );
                                         }
                                     });
-                                if ui.button("Odśwież").clicked() {
+                                if ui.button("Refresh").clicked() {
                                     *self.ctrl.devices.lock() = list_output_devices();
                                 }
                             });
@@ -1166,7 +1173,7 @@ impl FlacCastApp {
                                             );
                                         }
                                     });
-                                if ui.button("Odśwież").clicked() {
+                                if ui.button("Refresh").clicked() {
                                     self.tx_mic_devices = list_mic_devices();
                                 }
                             });
@@ -1175,11 +1182,11 @@ impl FlacCastApp {
 
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        ui.label("Kodek:");
-                        ui.radio_value(&mut tx_cfg.use_flac, true, "FLAC (bezstratny)");
-                        ui.radio_value(&mut tx_cfg.use_flac, false, "PCM (surowy)");
+                        ui.label("Codec:");
+                        ui.radio_value(&mut tx_cfg.use_flac, true, "FLAC (lossless)");
+                        ui.radio_value(&mut tx_cfg.use_flac, false, "PCM (raw)");
                         ui.separator();
-                        ui.label("Ramka:");
+                        ui.label("Frame:");
                         ui.radio_value(&mut tx_cfg.block_size, 256, "256 (5.3 ms)");
                         ui.radio_value(&mut tx_cfg.block_size, 192, "192 (4.0 ms)");
                     });
@@ -1187,7 +1194,7 @@ impl FlacCastApp {
 
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label("Głośność wysyłki PC:");
+                    ui.label("PC Send Gain:");
                     let resp = ui.add(
                         egui::Slider::new(&mut tx_gain_pct, 0.0..=200.0)
                             .suffix(" %")
@@ -1202,13 +1209,12 @@ impl FlacCastApp {
                 draw_vu_bar(ui, "R", peak_r);
             });
 
-        // Commit edited tx_cfg back to shared bridge
         *self.ctrl.tx_cfg.lock() = tx_cfg;
 
         // 3. Start / Stop Stream Button
         let action_btn = if tx_running {
             egui::Button::new(
-                egui::RichText::new("STOP WYSYŁANIA (PC -> Telefon)")
+                egui::RichText::new("STOP SENDING (PC -> Phone)")
                     .strong()
                     .size(15.0)
                     .color(egui::Color32::WHITE),
@@ -1217,7 +1223,7 @@ impl FlacCastApp {
             .min_size(egui::vec2(ui.available_width(), 40.0))
         } else {
             egui::Button::new(
-                egui::RichText::new("START WYSYŁANIA (PC -> Telefon)")
+                egui::RichText::new("START SENDING (PC -> Phone)")
                     .strong()
                     .size(15.0)
                     .color(egui::Color32::WHITE),
@@ -1228,7 +1234,7 @@ impl FlacCastApp {
         if ui.add(action_btn).clicked() {
             if tx_running {
                 self.ctrl.stop_sending();
-                self.status_msg = "Zatrzymano wysyłanie z PC.".into();
+                self.status_msg = "Stopped PC streaming.".into();
             } else {
                 match self.ctrl.start_sending() {
                     Ok(msg) => {
@@ -1240,7 +1246,7 @@ impl FlacCastApp {
             }
         }
 
-        // 4. Remote Control of Target Phone (requires Ed25519 trust on phone!)
+        // 4. Remote Control of Target Phone (Ed25519)
         let mut rphone = self.remote_phone.lock().clone();
         egui::Frame::group(ui.style())
             .fill(egui::Color32::from_rgb(24, 34, 48))
@@ -1250,7 +1256,7 @@ impl FlacCastApp {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new("Zdalne sterowanie telefonem (Ed25519)")
+                        egui::RichText::new("Remote Phone Control (Ed25519)")
                             .strong()
                             .color(egui::Color32::from_rgb(56, 189, 248)),
                     );
@@ -1264,7 +1270,7 @@ impl FlacCastApp {
                 if !rphone.connected {
                     ui.label(
                         egui::RichText::new(
-                            "Brak połączenia sterującego z telefonem — otwórz FlacCast na telefonie (w trybie RECEIVE działa też w tle).",
+                            "No control reply from phone — open FlacCast on Android (RECEIVE mode also runs in background).",
                         )
                         .small()
                         .color(egui::Color32::from_rgb(145, 160, 180)),
@@ -1272,10 +1278,10 @@ impl FlacCastApp {
                 } else {
                     ui.label(
                         egui::RichText::new(format!(
-                            "{} [{}] • {} • Tryb: {} • Bufor {} ms • Underruny: {}",
+                            "{} [{}] • {} • Mode: {} • Buf {} ms • Underruns: {}",
                             rphone.peer_name,
                             rphone.peer_fp,
-                            if rphone.auth_trusted { "ZAUFANY" } else { "NIEZAUFANY" },
+                            if rphone.auth_trusted { "TRUSTED" } else { "UNTRUSTED" },
                             rphone.mode.to_uppercase(),
                             rphone.buf_ms,
                             rphone.underruns
@@ -1291,10 +1297,9 @@ impl FlacCastApp {
 
                     if !rphone.auth_trusted {
                         if ui
-                            .button("Poproś o zaufanie na telefonie (Pair Ed25519)")
+                            .button("Request Trust on Phone (Pair Ed25519)")
                             .clicked()
                         {
-                            // Also trust this phone on PC if user initiates pairing!
                             if !rphone.peer_pub.is_empty() {
                                 self.ctrl
                                     .trust
@@ -1302,11 +1307,11 @@ impl FlacCastApp {
                                     .trust_peer(&rphone.peer_pub, &rphone.peer_name);
                             }
                             self.send_phone_control("pair_request=1".into());
-                            self.status_msg = "Wysłano prośbę o zaufanie — zaakceptuj na telefonie!".into();
+                            self.status_msg = "Trust request sent — tap TRUST on your phone!".into();
                         }
                     } else {
                         ui.horizontal(|ui| {
-                            ui.label("Głośność na telefonie:");
+                            ui.label("Phone Volume:");
                             if ui
                                 .add(
                                     egui::Slider::new(&mut rphone.rx_vol, 0.0..=200.0)
@@ -1318,7 +1323,7 @@ impl FlacCastApp {
                                 self.send_phone_control(format!("rx_vol={:.0}", rphone.rx_vol));
                             }
                             if ui
-                                .button(if rphone.rx_mute { "Włącz dźwięk" } else { "Wycisz tel." })
+                                .button(if rphone.rx_mute { "Unmute Phone" } else { "Mute Phone" })
                                 .clicked()
                             {
                                 self.send_phone_control(format!(
@@ -1329,7 +1334,7 @@ impl FlacCastApp {
                         });
 
                         ui.horizontal(|ui| {
-                            ui.label("Bufor na telefonie:");
+                            ui.label("Phone Buffer:");
                             if ui
                                 .add(
                                     egui::Slider::new(&mut rphone.latency, 5.0..=120.0)
@@ -1352,13 +1357,13 @@ impl FlacCastApp {
                         });
 
                         ui.horizontal(|ui| {
-                            if ui.button("Przełącz tel. -> RECEIVE").clicked() {
+                            if ui.button("Switch Phone -> RECEIVE").clicked() {
                                 self.send_phone_control("mode=receive\nrx_start=1".into());
                             }
-                            if ui.button("Przełącz tel. -> SEND").clicked() {
+                            if ui.button("Switch Phone -> SEND").clicked() {
                                 self.send_phone_control("mode=send".into());
                             }
-                            if ui.button("Reset liczników tel.").clicked() {
+                            if ui.button("Reset Phone Stats").clicked() {
                                 self.send_phone_control("reset_stats=1".into());
                             }
                         });
@@ -1377,29 +1382,29 @@ impl FlacCastApp {
                         .num_columns(2)
                         .spacing([24.0, 4.0])
                         .show(ui, |ui| {
-                            ui.label("Cel:");
+                            ui.label("Target:");
                             ui.strong(&tx_stats.target);
                             ui.end_row();
-                            ui.label("Przechwytywanie:");
+                            ui.label("Capture:");
                             ui.strong(format!(
                                 "{} ({} Hz -> 48000 Hz, {} ch)",
                                 tx_stats.capture_device, tx_stats.capture_sr, tx_stats.out_channels
                             ));
                             ui.end_row();
-                            ui.label("Bitrate / kompresja:");
+                            ui.label("Bitrate / savings:");
                             ui.strong(format!(
-                                "{:.0} kbps (PCM: {:.0} kbps, oszczędność {:.0}%)",
+                                "{:.0} kbps (PCM: {:.0} kbps, saved {:.0}%)",
                                 tx_stats.net_kbps, tx_stats.raw_kbps, tx_stats.comp_pct
                             ));
                             ui.end_row();
-                            ui.label("Ping LAN (RTT):");
+                            ui.label("LAN Ping (RTT):");
                             ui.strong(if tx_stats.rtt_ms >= 0.0 {
                                 format!("{:.1} ms", tx_stats.rtt_ms)
                             } else {
-                                "brak odpowiedzi...".to_string()
+                                "waiting for pong...".to_string()
                             });
                             ui.end_row();
-                            ui.label("Wysłane pakiety:");
+                            ui.label("Packets sent:");
                             ui.strong(format!("{}", tx_stats.packets_sent));
                             ui.end_row();
                         });
@@ -1424,26 +1429,26 @@ impl FlacCastApp {
             .inner_margin(12.0)
             .show(ui, |ui| {
                 ui.label(
-                    egui::RichText::new("Tożsamość kryptograficzna tego PC (Ed25519)")
+                    egui::RichText::new("This PC's Cryptographic Identity (Ed25519)")
                         .strong()
                         .color(egui::Color32::from_rgb(100, 220, 255)),
                 );
-                ui.label(format!("Nazwa: {my_name}"));
+                ui.label(format!("Device Name: {my_name}"));
                 ui.label(
-                    egui::RichText::new(format!("Odcisk klucza (Fingerprint): {my_fp}"))
+                    egui::RichText::new(format!("Key Fingerprint: {my_fp}"))
                         .monospace()
                         .strong()
                         .color(egui::Color32::WHITE),
                 );
                 ui.label(
-                    egui::RichText::new(format!("Klucz publiczny: {}", &my_pub[..32]))
+                    egui::RichText::new(format!("Public Key: {}...", &my_pub[..32]))
                         .small()
                         .monospace()
                         .color(egui::Color32::from_rgb(140, 155, 175)),
                 );
                 ui.label(
                     egui::RichText::new(
-                        "Wszystkie zdalne zmiany ustawień (tryb ODBIERAJ/WYSYŁAJ, DAC, głośność, bufor, .flac) wymagają podpisu Ed25519 z zaufanego urządzenia. Działa również gdy okno PC jest zminimalizowane w tle!",
+                        "All remote setting changes (Receive/Send switching, DAC, volume, buffer, .flac recording) require an Ed25519 signature from a trusted device. Works even when this window is minimized in the background.",
                     )
                     .small()
                     .color(egui::Color32::from_rgb(155, 170, 190)),
@@ -1456,14 +1461,14 @@ impl FlacCastApp {
             .inner_margin(12.0)
             .show(ui, |ui| {
                 ui.label(
-                    egui::RichText::new(format!("Zaufane urządzenia ({})", trusted.len()))
+                    egui::RichText::new(format!("Trusted Devices ({})", trusted.len()))
                         .strong()
                         .color(egui::Color32::from_rgb(210, 220, 235)),
                 );
                 if trusted.is_empty() {
                     ui.label(
                         egui::RichText::new(
-                            "Brak zaufanych urządzeń. Na telefonie kliknij 'Request Trust (Pair Ed25519)' i zaakceptuj prośbę tutaj u góry okna.",
+                            "No trusted devices yet. On your phone, tap 'Request Trust on PC (Pair Ed25519)' and click TRUST on the banner above.",
                         )
                         .small()
                         .color(egui::Color32::from_rgb(150, 165, 180)),
@@ -1482,10 +1487,10 @@ impl FlacCastApp {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if ui.button("Usuń zaufanie").clicked() {
+                                    if ui.button("Revoke Trust").clicked() {
                                         self.ctrl.trust.lock().untrust_peer(&peer.pubkey_hex);
                                         self.status_msg =
-                                            format!("Usunięto zaufane urządzenie: {}", peer.name);
+                                            format!("Revoked trusted device: {}", peer.name);
                                     }
                                 },
                             );
