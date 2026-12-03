@@ -176,11 +176,17 @@ Bytes 20..   : Payload
 - **Java 17 or 21** (JDK)
 - **Android SDK** (API 35), **Build Tools 35**, **NDK** (r27+), and **Gradle 8.10+**
 
-### One-Click Build
+### One-Click Build (Local)
 ```powershell
 .\build-all.ps1
 ```
-`build-all.ps1` automatically detects your `ANDROID_HOME` and NDK, generates the gitignored `.cargo/config.toml` and `android/local.properties`, compiles `flaccast-pc.exe`, cross-compiles `libflaccast_android.so` for `arm64-v8a` and `armeabi-v7a`, builds the Android APK, and outputs both binaries into `dist/`.
+`build-all.ps1` automatically detects your `ANDROID_HOME` and NDK, generates the gitignored `.cargo/config.toml` and `android/local.properties`, strips local paths with `--remap-path-prefix`, compiles `flaccast-pc.exe`, cross-compiles `libflaccast_android.so` for `arm64-v8a` and `armeabi-v7a`, builds the Android APK, and outputs both binaries into `dist/`.
+
+### Automated GitHub Actions Releases
+Pushing any version tag (e.g. `v1.0.0`) or manually triggering the **Build & Release** workflow in the GitHub **Actions** tab builds both binaries cleanly on GitHub-hosted runners (`windows-latest` + `ubuntu-latest`) with zero local machine paths and publishes them directly to the **Releases** tab:
+- `flaccast-pc-windows-x64.exe`
+- `FlacCast-Android.apk`
+- `SHA256SUMS.txt`
 
 ### Running Tests
 ```powershell
@@ -195,7 +201,7 @@ cargo test --workspace --release
 2. **One-Time Ed25519 Pairing**:
    - Launch `flaccast-pc.exe` on PC and **FlacCast** on Android (same Wi-Fi / hotspot).
    - Select your PC on the phone and tap **`Request Trust on PC (Pair Ed25519)`**.
-   - Click **`ZAUFAJ (Trust)`** on the amber banner at the top of `flaccast-pc.exe`.
+   - Click **`TRUST`** on the amber banner at the top of `flaccast-pc.exe`.
 3. **Stream Either Direction**:
    - **Phone → PC**: on Android **SEND** tab, pick **Phone Audio (YouTube / Media)** or **Microphone** → **START STREAM**. Control PC DAC, volume, buffer, and `.flac` recording directly from your phone.
    - **PC → Phone (Bypassing Equalizer APO)**: leave `flaccast-pc.exe` running (even minimized in background!) → on Android **RECEIVE** tab, tap **`PC -> Phone`** under Remote PC Control (keep **`No EqAPO`** active) and adjust **Receive Volume** or **PC Send Gain** on your phone.

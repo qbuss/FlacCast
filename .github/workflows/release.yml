@@ -1,0 +1,160 @@
+name: Build & Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag name (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows PC (x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run core tests
+        run: cargo test -p flaccast-core --release
+
+      - name: Build flaccast-pc.exe (release, remapped paths)
+        shell: pwsh
+        run: |
+          $sep = [char]0x1F
+          $env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$($PWD.Path)=/src$sep--remap-path-prefix=$env:USERPROFILE=/home$sep-Clink-arg=/DEBUG:NONE"
+          cargo build -p flaccast-pc --release
+          New-Item -ItemType Directory -Force -Path artifacts | Out-Null
+          Copy-Item target\release\flaccast-pc.exe artifacts\flaccast-pc-windows-x64.exe
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-binary
+          path: artifacts/flaccast-pc-windows-x64.exe
+
+  build-android:
+    name: Build Android APK (ARM64 + ARMv7 Rust JNI)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install Rust stable + Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+
+      - name: Set up Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android API 35, Build Tools, and NDK r27
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+
+      - name: Cross-compile Rust Android JNI libraries
+        run: |
+          NDK_BIN="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          mkdir -p .cargo
+          cat > .cargo/config.toml <<EOF
+          [target.aarch64-linux-android]
+          linker = "$NDK_BIN/aarch64-linux-android29-clang"
+
+          [target.armv7-linux-androideabi]
+          linker = "$NDK_BIN/armv7a-linux-androideabi29-clang"
+          EOF
+
+          export CARGO_ENCODED_RUSTFLAGS="$(printf '%s\x1f%s' "--remap-path-prefix=$PWD=/src" "--remap-path-prefix=$HOME=/home")"
+          cargo build -p flaccast-android --target aarch64-linux-android --release
+          cargo build -p flaccast-android --target armv7-linux-androideabi --release
+
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a android/app/src/main/jniLibs/armeabi-v7a
+          cp target/aarch64-linux-android/release/libflaccast_android.so android/app/src/main/jniLibs/arm64-v8a/
+          cp target/armv7-linux-androideabi/release/libflaccast_android.so android/app/src/main/jniLibs/armeabi-v7a/
+
+      - name: Set up Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Build Android Release APK
+        working-directory: android
+        run: |
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          gradle assembleRelease --no-daemon
+          mkdir -p ../artifacts
+          cp app/build/outputs/apk/release/app-release.apk ../artifacts/FlacCast-Android.apk
+
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: artifacts/FlacCast-Android.apk
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-android]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Windows binary
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-binary
+          path: release-assets
+
+      - name: Download Android APK
+        uses: actions/download-artifact@v4
+        with:
+          name: android-apk
+          path: release-assets
+
+      - name: Generate SHA256 checksums
+        working-directory: release-assets
+        run: |
+          sha256sum flaccast-pc-windows-x64.exe FlacCast-Android.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Resolve release tag
+        id: tag
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            echo "name=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=${{ inputs.release_tag }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.name }}
+          name: FlacCast ${{ steps.tag.outputs.name }}
+          body: |
+            ## FlacCast ${{ steps.tag.outputs.name }}
+
+            Compiled cleanly on GitHub Actions (`windows-latest` + `ubuntu-latest`).
+
+            ### Downloads
+            - **Windows PC (x64):** `flaccast-pc-windows-x64.exe` — Dual-mode Receive/Send GUI + CLI, WASAPI output with Hermite drift-sync, Windows Process Loopback (bypasses Equalizer APO), `.flac` recording, Ed25519 trust.
+            - **Android 10+ (ARM64 + ARMv7):** `FlacCast-Android.apk` — Dual-mode Send/Receive, System Audio (`AudioPlaybackCapture`) & Mic, Receive Volume/Mute, auto LAN discovery, Remote PC Control with Ed25519 pairing.
+            - **Checksums:** `SHA256SUMS.txt`
+          files: |
+            release-assets/flaccast-pc-windows-x64.exe
+            release-assets/FlacCast-Android.apk
+            release-assets/SHA256SUMS.txt

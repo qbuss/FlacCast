@@ -40,8 +40,12 @@ if (-not $gradleCmd) {
 }
 
 Write-Host "=== 1/4 Building Rust PC (flaccast-pc.exe) ===" -ForegroundColor Cyan
+$sep = [char]0x1F
+$env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$($PWD.Path)=/src$sep--remap-path-prefix=$HOME=/home$sep-Clink-arg=/DEBUG:NONE"
 cargo build -p flaccast-pc --release
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+# Clear MSVC-only linker flag before Android cross-compilation
+$env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$($PWD.Path)=/src$sep--remap-path-prefix=$HOME=/home"
 
 Write-Host "=== 2/4 Cross-compiling Rust Android JNI (arm64-v8a & armeabi-v7a) ===" -ForegroundColor Cyan
 cargo build -p flaccast-android --target aarch64-linux-android --release
