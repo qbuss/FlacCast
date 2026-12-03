@@ -61,13 +61,21 @@ jobs:
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi
 
-      - name: Set up Android SDK & NDK
-        uses: android-actions/setup-android@v3
-
       - name: Install Android API 35, Build Tools, and NDK r27
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          ANDROID_SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMGR="$(find "$ANDROID_SDK/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)"
+          if [ -z "$SDKMGR" ]; then
+            mkdir -p "$ANDROID_SDK/cmdline-tools"
+            curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o /tmp/cmdline-tools.zip
+            unzip -q /tmp/cmdline-tools.zip -d "$ANDROID_SDK/cmdline-tools/tmp"
+            mv "$ANDROID_SDK/cmdline-tools/tmp/cmdline-tools" "$ANDROID_SDK/cmdline-tools/latest"
+            rm -rf "$ANDROID_SDK/cmdline-tools/tmp" /tmp/cmdline-tools.zip
+            SDKMGR="$ANDROID_SDK/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          yes | "$SDKMGR" --sdk_root="$ANDROID_SDK" --licenses > /dev/null || true
+          "$SDKMGR" --sdk_root="$ANDROID_SDK" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_HOME=$ANDROID_SDK" >> "$GITHUB_ENV"
 
       - name: Cross-compile Rust Android JNI libraries
         run: |
