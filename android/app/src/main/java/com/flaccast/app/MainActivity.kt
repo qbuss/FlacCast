@@ -52,6 +52,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvDiscoverStatus: TextView
     private lateinit var llDiscoveredDevices: LinearLayout
     private lateinit var rbSystemAudio: RadioButton
+    private lateinit var spSendMicDevice: Spinner
+    private lateinit var btnRefreshSendMics: MaterialButton
     private lateinit var rbFlac: RadioButton
     private lateinit var rb256: RadioButton
     private lateinit var btnToggleStream: MaterialButton
@@ -67,6 +69,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var sbRxLatency: SeekBar
     private lateinit var btnToggleReceive: MaterialButton
     private lateinit var tvRxStats: TextView
+    private lateinit var spRxMicDevice: Spinner
+    private lateinit var btnRefreshRxMics: MaterialButton
+    private lateinit var btnToggleDuplexMic: MaterialButton
+    private lateinit var tvDuplexMicStats: TextView
 
     // Shared Remote PC Control views
     private lateinit var btnPcSync: MaterialButton
@@ -107,6 +113,13 @@ class MainActivity : AppCompatActivity() {
     private var rxMuted = false
     private var draggingRxVol = false
     private var draggingRxLat = false
+
+    // Microphone input device selection (shared across Send & Receive Full-Duplex)
+    private var micDevices: List<MicDeviceOption> = emptyList()
+    private var selectedMicId: Int = -1
+    private var updatingMicSpinners = false
+    private var pendingForceMicOnly = false
+    private var activeStreamIsSystemAudio = false
 
     // Remote PC mirror state
     private var pcDevices: List<String> = emptyList()
@@ -208,6 +221,8 @@ class MainActivity : AppCompatActivity() {
         tvDiscoverStatus = findViewById(R.id.tvDiscoverStatus)
         llDiscoveredDevices = findViewById(R.id.llDiscoveredDevices)
         rbSystemAudio = findViewById(R.id.rbSystemAudio)
+        spSendMicDevice = findViewById(R.id.spSendMicDevice)
+        btnRefreshSendMics = findViewById(R.id.btnRefreshSendMics)
         rbFlac = findViewById(R.id.rbFlac)
         rb256 = findViewById(R.id.rb256)
         btnToggleStream = findViewById(R.id.btnToggleStream)
@@ -222,6 +237,10 @@ class MainActivity : AppCompatActivity() {
         sbRxLatency = findViewById(R.id.sbRxLatency)
         btnToggleReceive = findViewById(R.id.btnToggleReceive)
         tvRxStats = findViewById(R.id.tvRxStats)
+        spRxMicDevice = findViewById(R.id.spRxMicDevice)
+        btnRefreshRxMics = findViewById(R.id.btnRefreshRxMics)
+        btnToggleDuplexMic = findViewById(R.id.btnToggleDuplexMic)
+        tvDuplexMicStats = findViewById(R.id.tvDuplexMicStats)
 
         btnPcSync = findViewById(R.id.btnPcSync)
         tvPcRemoteStatus = findViewById(R.id.tvPcRemoteStatus)
@@ -272,6 +291,53 @@ class MainActivity : AppCompatActivity() {
         tvRxVolLabel.text = "Receive Volume: $savedRxVol %"
         rxMuted = prefs.getBoolean("rx_muted", false)
         btnRxMute.text = if (rxMuted) "Unmute" else "Mute"
+
+        selectedMicId = prefs.getInt("selected_mic_id", -1)
+        refreshMicDevices()
+    }
+
+    private fun refreshMicDevices() {
+        micDevices = AudioDeviceUtils.listInputMicrophones(this)
+        // Prefer Built-in Microphone by default if user has never picked one or saved ID disappeared
+        val savedIdx = micDevices.indexOfFirst { it.id == selectedMicId }
+        val chosenIdx = if (savedIdx >= 0) {
+            savedIdx
+        } else {
+            val builtInIdx = micDevices.indexOfFirst { it.isBuiltIn }
+            if (builtInIdx >= 0) builtInIdx else 0
+        }
+        selectedMicId = micDevices.getOrNull(chosenIdx)?.id ?: -1
+
+        updatingMicSpinners = true
+        try {
+            val labels = micDevices.map { it.label }
+            val sendAdapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, labels).apply {
+                setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+            }
+            val rxAdapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, labels).apply {
+                setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+            }
+            spSendMicDevice.adapter = sendAdapter
+            spRxMicDevice.adapter = rxAdapter
+            spSendMicDevice.setSelection(chosenIdx, false)
+            spRxMicDevice.setSelection(chosenIdx, false)
+        } finally {
+            updatingMicSpinners = false
+        }
+    }
+
+    private fun onMicSelected(pos: Int) {
+        if (updatingMicSpinners) return
+        val dev = micDevices.getOrNull(pos) ?: return
+        selectedMicId = dev.id
+        prefs.edit().putInt("selected_mic_id", selectedMicId).apply()
+        updatingMicSpinners = true
+        try {
+            if (spSendMicDevice.selectedItemPosition != pos) spSendMicDevice.setSelection(pos, false)
+            if (spRxMicDevice.selectedItemPosition != pos) spRxMicDevice.setSelection(pos, false)
+        } finally {
+            updatingMicSpinners = false
+        }
     }
 
     private fun setupListeners() {
@@ -280,11 +346,44 @@ class MainActivity : AppCompatActivity() {
         btnModeTrust.setOnClickListener { switchTab(Tab.TRUST) }
 
         btnDiscover.setOnClickListener { runDiscovery(silent = false) }
+        btnRefreshSendMics.setOnClickListener { refreshMicDevices() }
+        btnRefreshRxMics.setOnClickListener { refreshMicDevices() }
+
+        val micListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                onMicSelected(pos)
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+        spSendMicDevice.onItemSelectedListener = micListener
+        spRxMicDevice.onItemSelectedListener = micListener
+
         btnToggleStream.setOnClickListener {
             if (AudioStreamService.telemetry.running) {
                 stopSendService()
             } else {
-                if (AudioReceiveService.telemetry.listening) stopReceiveService()
+                // Only stop Receive if capturing internal System Audio (avoid echo loop).
+                // Microphone mode runs in Full-Duplex simultaneously with Receive!
+                if (rbSystemAudio.isChecked && AudioReceiveService.telemetry.listening) {
+                    stopReceiveService()
+                }
+                pendingForceMicOnly = false
+                requestPermissionsAndStartSend()
+            }
+        }
+
+        btnToggleDuplexMic.setOnClickListener {
+            if (AudioStreamService.telemetry.running) {
+                stopSendService()
+            } else {
+                // Auto-fill target IP from active PC stream sender if etIp is empty
+                if (etIp.text?.toString()?.trim().isNullOrBlank()) {
+                    val activeSenderIp = AudioReceiveService.telemetry.sender.substringBefore(':').trim()
+                    if (activeSenderIp.isNotBlank()) {
+                        etIp.setText(activeSenderIp)
+                    }
+                }
+                pendingForceMicOnly = true
                 requestPermissionsAndStartSend()
             }
         }
@@ -293,7 +392,10 @@ class MainActivity : AppCompatActivity() {
             if (AudioReceiveService.telemetry.listening) {
                 stopReceiveService()
             } else {
-                if (AudioStreamService.telemetry.running) stopSendService()
+                // Only stop Send if it's streaming System Audio; keep Mic running for Full-Duplex!
+                if (AudioStreamService.telemetry.running && activeStreamIsSystemAudio) {
+                    stopSendService()
+                }
                 requestNotifAndStartReceive()
             }
         }
@@ -366,9 +468,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         // 1-Tap: Start PC -> This Phone streaming (even if PC is minimized in background!)
+        // Keeps tablet Microphone stream alive if already running in Full-Duplex!
         btnPcStartSendToMe.setOnClickListener {
             val rxPort = etRxPort.text?.toString()?.trim()?.toIntOrNull()?.coerceIn(1024, 65535) ?: 55100
-            if (AudioStreamService.telemetry.running) {
+            if (AudioStreamService.telemetry.running && activeStreamIsSystemAudio) {
                 stopSendService()
             }
             if (!AudioReceiveService.telemetry.listening) {
@@ -713,6 +816,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updateLocalIpDisplay()
+        refreshMicDevices()
         renderTrustedPeersList()
         uiHandler.post(uiTicker)
     }
@@ -848,11 +952,13 @@ class MainActivity : AppCompatActivity() {
         val ip = etIp.text?.toString()?.trim().orEmpty()
         val port = etPort.text?.toString()?.trim()?.toIntOrNull() ?: 55100
         if (ip.isBlank()) {
-            Toast.makeText(this, "Select or enter a target IP first", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Select or enter a target PC IP first", Toast.LENGTH_SHORT).show()
             return
         }
         saveTarget(ip, port)
-        if (rbSystemAudio.isChecked) {
+        val wantSystemAudio = !pendingForceMicOnly && rbSystemAudio.isChecked
+        pendingForceMicOnly = false
+        if (wantSystemAudio) {
             val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             projectionLauncher.launch(mgr.createScreenCaptureIntent())
         } else {
@@ -865,6 +971,7 @@ class MainActivity : AppCompatActivity() {
         val port = etPort.text?.toString()?.trim()?.toIntOrNull() ?: 55100
         val useFlac = rbFlac.isChecked
         val blockSize = if (rb256.isChecked) 256 else 192
+        activeStreamIsSystemAudio = systemAudio
         val intent = Intent(this, AudioStreamService::class.java).apply {
             action = AudioStreamService.ACTION_START
             putExtra(AudioStreamService.EXTRA_IP, ip)
@@ -872,6 +979,7 @@ class MainActivity : AppCompatActivity() {
             putExtra(AudioStreamService.EXTRA_USE_FLAC, useFlac)
             putExtra(AudioStreamService.EXTRA_BLOCK_SIZE, blockSize)
             putExtra(AudioStreamService.EXTRA_SYSTEM_AUDIO, systemAudio)
+            putExtra(AudioStreamService.EXTRA_MIC_DEVICE_ID, selectedMicId)
             putExtra(AudioStreamService.EXTRA_PROJ_RESULT_CODE, projCode)
             if (projData != null) putExtra(AudioStreamService.EXTRA_PROJ_DATA, projData)
         }
@@ -925,6 +1033,10 @@ class MainActivity : AppCompatActivity() {
         val rxT = AudioReceiveService.telemetry
 
         when {
+            sendT.running && rxT.listening -> {
+                tvLiveBadge.text = "● FULL DUPLEX"
+                tvLiveBadge.setTextColor(Color.parseColor("#38BDF8"))
+            }
             sendT.running -> {
                 tvLiveBadge.text = "● SENDING"
                 tvLiveBadge.setTextColor(Color.parseColor("#22C55E"))
@@ -946,17 +1058,24 @@ class MainActivity : AppCompatActivity() {
         if (sendT.running) {
             btnToggleStream.text = "STOP STREAM"
             btnToggleStream.setBackgroundColor(Color.parseColor("#DC2626"))
+            btnToggleDuplexMic.text = "STOP MIC -> PC"
+            btnToggleDuplexMic.setBackgroundColor(Color.parseColor("#DC2626"))
             val rttStr = if (sendT.rttMs >= 0) String.format(Locale.US, "%.1f ms", sendT.rttMs) else "—"
-            tvStats.text = buildString {
+            val summary = buildString {
                 appendLine("Status:   ${sendT.status}")
                 appendLine("Mode:     ${sendT.modeLabel}")
                 appendLine(String.format(Locale.US, "Bitrate:  %.0f kbps (-%.0f%%)", sendT.netKbps, sendT.compPct))
                 append("Ping: $rttStr  •  Packets: ${sendT.packetsSent}")
             }
+            tvStats.text = summary
+            tvDuplexMicStats.text = summary
         } else {
             btnToggleStream.text = "START STREAM"
             btnToggleStream.setBackgroundColor(Color.parseColor("#0284C7"))
+            btnToggleDuplexMic.text = "START MIC -> PC (Full-Duplex)"
+            btnToggleDuplexMic.setBackgroundColor(Color.parseColor("#16A34A"))
             tvStats.text = sendT.status
+            tvDuplexMicStats.text = "Mic inactive. Tap START to talk to PC while listening."
         }
 
         if (rxT.listening) {

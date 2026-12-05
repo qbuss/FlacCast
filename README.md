@@ -6,6 +6,7 @@ Supports **every direction**:
 - **Android → Windows PC**: stream live phone audio (YouTube, media, games via `AudioPlaybackCapture`, or Microphone) to any Windows WASAPI playback device (USB DAC, speakers, headphones, or VB-Cable as a virtual mic) with optional lossless `.flac` recording.
 - **Windows PC → Android** (and **PC → PC**): stream live PC audio using **Windows Process Loopback** (bypasses **Equalizer APO** and Windows master volume/mute!), classic **Endpoint Loopback**, or any **PC Microphone**.
 - **Android → Android**: stream lossless FLAC directly from Phone A to Phone B over Wi-Fi or mobile hotspot.
+- **Full-Duplex (Simultaneous PC → Tablet + Tablet Mic → PC)**: listen to PC audio on your tablet/phone headphones while simultaneously streaming a chosen microphone (e.g. **Built-in Microphone** instead of a Bluetooth/wired headset mic, keeping Bluetooth headphones in high-quality A2DP stereo!) back to your PC (e.g. routed into VB-Cable for Discord/games — automatically echo-free when PC uses Process Loopback).
 - **Automatic LAN Discovery**: both PC and Android automatically scan Wi-Fi / hotspot subnets (UDP `55101`) and present clickable lists of active receivers.
 - **Ed25519 Public/Private Key Remote Control**: pair trusted devices once using asymmetric Ed25519 keys, then remotely switch a background/minimized PC between **Send** and **Receive**, switch DACs, change volumes/buffers, or start `.flac` recording straight from your phone (and control a trusted phone from your PC).
 
@@ -49,8 +50,9 @@ Supports **every direction**:
 └── android/                           # Native Kotlin Android 10+ (API 29–35) app
     └── app/src/main/java/com/flaccast/app/
         ├── MainActivity.kt            # 3-tab UI (SEND / RECEIVE / TRUST) + shared Remote PC Control card
-        ├── AudioStreamService.kt      # Foreground service capturing System Audio (MediaProjection) or Mic
+        ├── AudioStreamService.kt      # Foreground service capturing System Audio (MediaProjection) or selected Mic
         ├── AudioReceiveService.kt     # Foreground service playing incoming FLAC/PCM via low-latency AudioTrack
+        ├── AudioDeviceUtils.kt        # Enumerates Android mic inputs (Built-in / Wired / BT / USB) for preferred routing
         ├── NativeStreamer.kt          # Kotlin `external fun` bindings into `libflaccast_android.so`
         └── NetworkUtils.kt            # Active IPv4 enumeration and subnet broadcast address computation
 ```
@@ -159,7 +161,8 @@ Bytes 20..   : Payload
 - `nativePcControl(ip, port, cmd)` — Signs and sends `CtrlGet`/`CtrlSet` packets to a remote PC or Android peer.
 
 #### Kotlin Android Components (`android/app/src/main/java/com/flaccast/app/`)
-- `AudioStreamService.kt` — Foreground service (`mediaProjection|microphone`) capturing 48 kHz stereo internal playback (`AudioPlaybackCaptureConfiguration` for YouTube/media/games) or low-latency microphone on a `THREAD_PRIORITY_URGENT_AUDIO` thread with `WIFI_MODE_FULL_LOW_LATENCY` lock.
+- `AudioStreamService.kt` — Foreground service (`mediaProjection|microphone`) capturing 48 kHz stereo internal playback (`AudioPlaybackCaptureConfiguration` for YouTube/media/games) or a specific hardware microphone via `AudioRecord.setPreferredDevice(...)` (using `UNPROCESSED`/`MIC` rather than `VOICE_COMMUNICATION` when Built-in Mic is selected so Bluetooth headphones stay in high-quality A2DP stereo!).
+- `AudioDeviceUtils.kt` — Lists available microphone inputs via `AudioManager.getDevices(GET_DEVICES_INPUTS)`, prioritizing **Built-in Microphone** first, and maps `AudioDeviceInfo` IDs for explicit routing.
 - `AudioReceiveService.kt` — Foreground service (`mediaPlayback`) playing decoded 48 kHz stereo PCM through `AudioTrack` (`PERFORMANCE_MODE_LOW_LATENCY`) with `WIFI_MODE_FULL_LOW_LATENCY` and `MulticastLock` so it remains discoverable and controllable in the background.
 - `NetworkUtils.kt` — Enumerates active IPv4 addresses (`getLocalIpv4Addresses`), computes subnet broadcast addresses (`getSubnetBroadcastCsv`), and parses discovery lists (`parseDiscoveryOutput`).
 - `MainActivity.kt` — 3-tab Material 3 dark UI (`SEND`, `RECEIVE`, `TRUST`), global Ed25519 pairing banner, Receive Volume/Mute controls, automatic 5 s LAN scanning, and shared **Remote PC Control** card visible on both `SEND` and `RECEIVE` tabs.

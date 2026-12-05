@@ -563,7 +563,9 @@ impl eframe::App for FlacCastApp {
                         .color(egui::Color32::from_rgb(100, 220, 255)),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (badge_text, badge_color) = if tx_active {
+                    let (badge_text, badge_color) = if tx_active && rx_stats.active {
+                        ("FULL DUPLEX (SEND + RECEIVE)", egui::Color32::from_rgb(56, 220, 180))
+                    } else if tx_active {
                         ("SENDING (PC -> PHONE)", egui::Color32::from_rgb(56, 189, 248))
                     } else if rx_stats.active {
                         ("LIVE STREAM (RECEIVE)", egui::Color32::from_rgb(50, 220, 110))

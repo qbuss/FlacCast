@@ -47,6 +47,7 @@ class AudioStreamService : Service() {
         const val EXTRA_USE_FLAC = "use_flac"
         const val EXTRA_BLOCK_SIZE = "block_size"
         const val EXTRA_SYSTEM_AUDIO = "system_audio"
+        const val EXTRA_MIC_DEVICE_ID = "mic_device_id"
         const val EXTRA_PROJ_RESULT_CODE = "proj_result_code"
         const val EXTRA_PROJ_DATA = "proj_data"
 
@@ -82,6 +83,7 @@ class AudioStreamService : Service() {
                 val useFlac = intent.getBooleanExtra(EXTRA_USE_FLAC, true)
                 val blockSize = intent.getIntExtra(EXTRA_BLOCK_SIZE, 256)
                 val systemAudio = intent.getBooleanExtra(EXTRA_SYSTEM_AUDIO, true)
+                val micDeviceId = intent.getIntExtra(EXTRA_MIC_DEVICE_ID, -1)
                 val projCode = intent.getIntExtra(EXTRA_PROJ_RESULT_CODE, Activity.RESULT_CANCELED)
                 @Suppress("DEPRECATION")
                 val projData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -90,7 +92,7 @@ class AudioStreamService : Service() {
                     intent.getParcelableExtra(EXTRA_PROJ_DATA)
                 }
 
-                startStreaming(ip, port, useFlac, blockSize, systemAudio, projCode, projData)
+                startStreaming(ip, port, useFlac, blockSize, systemAudio, micDeviceId, projCode, projData)
             }
         }
         return START_NOT_STICKY
@@ -103,6 +105,7 @@ class AudioStreamService : Service() {
         useFlac: Boolean,
         blockSize: Int,
         systemAudio: Boolean,
+        micDeviceId: Int,
         projCode: Int,
         projData: Intent?
     ) {
@@ -165,7 +168,7 @@ class AudioStreamService : Service() {
                     .setBufferSizeInBytes(bufferBytes)
                     .build()
             } else {
-                createLowLatencyMicRecord(audioFormat, bufferBytes)
+                createLowLatencyMicRecord(audioFormat, bufferBytes, micDeviceId)
             }
         } catch (e: Exception) {
             failAndStop("Audio initialization error: ${e.message}")
@@ -176,6 +179,11 @@ class AudioStreamService : Service() {
             record.release()
             failAndStop("AudioRecord failed to initialize (check audio permissions).")
             return
+        }
+
+        val preferredMic = if (!systemAudio) AudioDeviceUtils.findInputDeviceById(this, micDeviceId) else null
+        if (preferredMic != null) {
+            record.setPreferredDevice(preferredMic)
         }
 
         val handle = NativeStreamer.nativeStart(ip, port, useFlac, SAMPLE_RATE, channels, blockSize)
@@ -189,8 +197,14 @@ class AudioStreamService : Service() {
         nativeHandle = handle
         acquireLowLatencyLocks()
 
+        val micLabel = if (systemAudio) {
+            "System Audio (Stereo)"
+        } else {
+            val chosen = AudioDeviceUtils.describeDevice(preferredMic)
+            "Mic: $chosen (Mono)"
+        }
         val modeLabel = buildString {
-            append(if (systemAudio) "System Audio (Stereo)" else "Microphone (Mono)")
+            append(micLabel)
             append(" • ")
             append(if (useFlac) "FLAC" else "PCM")
             append(" • $blockSize samples")
@@ -234,6 +248,12 @@ class AudioStreamService : Service() {
                     if (now - lastStatsTime >= 350L) {
                         lastStatsTime = now
                         val s = NativeStreamer.nativeGetStats(handle)
+                        val activeLabel = if (!systemAudio && record.routedDevice != null) {
+                            "Mic: ${AudioDeviceUtils.describeDevice(record.routedDevice)} (Mono) • " +
+                                "${if (useFlac) "FLAC" else "PCM"} • $blockSize samples"
+                        } else {
+                            modeLabel
+                        }
                         if (s.size >= 5) {
                             telemetry = StreamTelemetry(
                                 running = true,
@@ -243,7 +263,7 @@ class AudioStreamService : Service() {
                                 rawKbps = s[2] / 10.0,
                                 compPct = s[3] / 10.0,
                                 rttMs = if (s[4] >= 0) s[4] / 1000.0 else -1.0,
-                                modeLabel = modeLabel
+                                modeLabel = activeLabel
                             )
                         }
                     }
@@ -255,12 +275,29 @@ class AudioStreamService : Service() {
     }
 
     @SuppressLint("MissingPermission")
-    private fun createLowLatencyMicRecord(format: AudioFormat, bufferBytes: Int): AudioRecord {
-        val sources = intArrayOf(
-            MediaRecorder.AudioSource.UNPROCESSED,
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-            MediaRecorder.AudioSource.MIC
-        )
+    private fun createLowLatencyMicRecord(
+        format: AudioFormat,
+        bufferBytes: Int,
+        micDeviceId: Int
+    ): AudioRecord {
+        // IMPORTANT: Use MIC / UNPROCESSED / CAMCORDER (never VOICE_COMMUNICATION when using
+        // built-in mic!) so Android keeps Bluetooth headphones in high-quality A2DP stereo mode
+        // during simultaneous PC -> Tablet listening + Tablet Built-in Mic -> PC streaming!
+        val preferred = AudioDeviceUtils.findInputDeviceById(this, micDeviceId)
+        val wantBtSco = preferred?.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+        val sources = if (wantBtSco) {
+            intArrayOf(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                MediaRecorder.AudioSource.MIC
+            )
+        } else {
+            intArrayOf(
+                MediaRecorder.AudioSource.UNPROCESSED,
+                MediaRecorder.AudioSource.MIC,
+                MediaRecorder.AudioSource.CAMCORDER,
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION
+            )
+        }
         for (src in sources) {
             try {
                 val rec = AudioRecord.Builder()
