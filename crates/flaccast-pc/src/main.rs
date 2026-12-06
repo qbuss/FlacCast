@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 //! FlacCast PC — Dual-mode native Rust lossless FLAC audio streamer & receiver over IP,
 //! with Ed25519 public/private key device trust and background remote control.
 
@@ -140,7 +142,24 @@ fn parse_args() -> CliArgs {
     out
 }
 
+#[cfg(windows)]
+fn attach_parent_console_if_cli() {
+    if std::env::args().len() > 1 {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn AttachConsole(dw_process_id: u32) -> i32;
+        }
+        const ATTACH_PARENT_PROCESS: u32 = 0xFFFF_FFFF;
+        unsafe {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
 fn main() {
+    #[cfg(windows)]
+    attach_parent_console_if_cli();
+
     let args = parse_args();
     if let Some(target_ip) = args.send_to.clone() {
         run_headless_sender(target_ip, args);
