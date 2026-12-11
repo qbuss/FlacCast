@@ -1333,13 +1333,16 @@ impl FlacCastApp {
                     } else {
                         ui.horizontal(|ui| {
                             ui.label("Phone Volume:");
-                            if ui
-                                .add(
-                                    egui::Slider::new(&mut rphone.rx_vol, 0.0..=200.0)
-                                        .suffix(" %")
-                                        .fixed_decimals(0),
-                                )
-                                .drag_stopped()
+                            let vol_resp = ui.add(
+                                egui::Slider::new(&mut rphone.rx_vol, 0.0..=200.0)
+                                    .suffix(" %")
+                                    .fixed_decimals(0),
+                            );
+                            if vol_resp.changed() {
+                                self.remote_phone.lock().rx_vol = rphone.rx_vol;
+                            }
+                            if vol_resp.drag_stopped()
+                                || (vol_resp.changed() && !vol_resp.dragged())
                             {
                                 self.send_phone_control(format!("rx_vol={:.0}", rphone.rx_vol));
                             }
@@ -1356,13 +1359,16 @@ impl FlacCastApp {
 
                         ui.horizontal(|ui| {
                             ui.label("Phone Buffer:");
-                            if ui
-                                .add(
-                                    egui::Slider::new(&mut rphone.latency, 5.0..=120.0)
-                                        .suffix(" ms")
-                                        .fixed_decimals(0),
-                                )
-                                .drag_stopped()
+                            let lat_resp = ui.add(
+                                egui::Slider::new(&mut rphone.latency, 5.0..=120.0)
+                                    .suffix(" ms")
+                                    .fixed_decimals(0),
+                            );
+                            if lat_resp.changed() {
+                                self.remote_phone.lock().latency = rphone.latency;
+                            }
+                            if lat_resp.drag_stopped()
+                                || (lat_resp.changed() && !lat_resp.dragged())
                             {
                                 self.send_phone_control(format!("latency={:.0}", rphone.latency));
                             }
@@ -1370,6 +1376,7 @@ impl FlacCastApp {
                                 .checkbox(&mut rphone.auto_jitter, "Auto Anti-Crackle")
                                 .changed()
                             {
+                                self.remote_phone.lock().auto_jitter = rphone.auto_jitter;
                                 self.send_phone_control(format!(
                                     "auto_jitter={}",
                                     if rphone.auto_jitter { 1 } else { 0 }
@@ -1525,14 +1532,20 @@ impl FlacCastApp {
 fn draw_vu_bar(ui: &mut egui::Ui, label: &str, level: f32) {
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(label).monospace().strong());
+        // Perceptual dB scale (-54 dB .. 0 dB) so normal speech & music levels display accurately
+        let fill_frac = if level <= 0.0005 {
+            0.0
+        } else {
+            ((20.0 * level.log10() + 54.0) / 54.0).clamp(0.0, 1.0)
+        };
         let color = if level > 0.92 {
             egui::Color32::from_rgb(245, 70, 70)
-        } else if level > 0.7 {
+        } else if level > 0.55 {
             egui::Color32::from_rgb(245, 190, 50)
         } else {
             egui::Color32::from_rgb(60, 215, 120)
         };
-        let bar = egui::ProgressBar::new(level.clamp(0.0, 1.0))
+        let bar = egui::ProgressBar::new(fill_frac)
             .desired_height(10.0)
             .fill(color);
         ui.add(bar);

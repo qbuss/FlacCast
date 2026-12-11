@@ -140,12 +140,15 @@ pub fn encode_ping_pong(packet_type: PacketType, seq: u32, timestamp_us: u64, ou
 
 /// Build a control packet (`CtrlGet`, `CtrlSet`, or `CtrlState`) with UTF-8 payload.
 pub fn encode_control(packet_type: PacketType, seq: u32, body: &str, out: &mut Vec<u8>) {
-    let bytes = body.as_bytes();
     let max_body = MAX_UDP_PACKET_SIZE - HEADER_SIZE - 28; // safe under 1472 Ethernet UDP MTU
-    let slice = if bytes.len() > max_body {
-        &bytes[..max_body]
+    let slice = if body.len() > max_body {
+        let mut end = max_body;
+        while end > 0 && !body.is_char_boundary(end) {
+            end -= 1;
+        }
+        &body.as_bytes()[..end]
     } else {
-        bytes
+        body.as_bytes()
     };
     let hdr = PacketHeader {
         packet_type,

@@ -76,6 +76,17 @@ object AudioDeviceUtils {
             }
         }
 
+        // Prioritize primary/bottom built-in mic ahead of rear/top noise-cancelling mics
+        builtIns.sortBy { opt ->
+            val low = opt.label.lowercase()
+            when {
+                low.contains("bottom") || low.contains("main") -> 0
+                !low.contains("(") -> 1
+                low.contains("back") || low.contains("rear") || low.contains("top") -> 3
+                else -> 2
+            }
+        }
+
         val out = mutableListOf<MicDeviceOption>()
         out.addAll(builtIns)
         out.addAll(others)

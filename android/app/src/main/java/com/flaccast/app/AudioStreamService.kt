@@ -19,11 +19,16 @@ import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.os.Process
 import androidx.core.app.NotificationCompat
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.tanh
 
 data class StreamTelemetry(
     val running: Boolean = false,
@@ -33,7 +38,8 @@ data class StreamTelemetry(
     val rawKbps: Double = 0.0,
     val compPct: Double = 0.0,
     val rttMs: Double = -1.0,
-    val modeLabel: String = ""
+    val modeLabel: String = "",
+    val inputPeakPct: Int = 0
 )
 
 class AudioStreamService : Service() {
@@ -41,6 +47,7 @@ class AudioStreamService : Service() {
     companion object {
         const val ACTION_START = "com.flaccast.app.ACTION_START"
         const val ACTION_STOP = "com.flaccast.app.ACTION_STOP"
+        const val ACTION_SET_MIC_GAIN = "com.flaccast.app.ACTION_SET_MIC_GAIN"
 
         const val EXTRA_IP = "ip"
         const val EXTRA_PORT = "port"
@@ -48,6 +55,7 @@ class AudioStreamService : Service() {
         const val EXTRA_BLOCK_SIZE = "block_size"
         const val EXTRA_SYSTEM_AUDIO = "system_audio"
         const val EXTRA_MIC_DEVICE_ID = "mic_device_id"
+        const val EXTRA_MIC_GAIN_PCT = "mic_gain_pct"
         const val EXTRA_PROJ_RESULT_CODE = "proj_result_code"
         const val EXTRA_PROJ_DATA = "proj_data"
 
@@ -63,10 +71,13 @@ class AudioStreamService : Service() {
     private val running = AtomicBoolean(false)
     private var workerThread: Thread? = null
     private var mediaProjection: MediaProjection? = null
+    private var mediaProjectionCallback: MediaProjection.Callback? = null
     private var audioRecord: AudioRecord? = null
     private var nativeHandle: Long = 0L
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    @Volatile
+    private var micGainPct: Int = 100
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -77,6 +88,10 @@ class AudioStreamService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
+            ACTION_SET_MIC_GAIN -> {
+                micGainPct = intent.getIntExtra(EXTRA_MIC_GAIN_PCT, 100).coerceIn(50, 400)
+                return START_NOT_STICKY
+            }
             ACTION_START -> {
                 val ip = intent.getStringExtra(EXTRA_IP)?.trim().orEmpty()
                 val port = intent.getIntExtra(EXTRA_PORT, 55100)
@@ -84,6 +99,7 @@ class AudioStreamService : Service() {
                 val blockSize = intent.getIntExtra(EXTRA_BLOCK_SIZE, 256)
                 val systemAudio = intent.getBooleanExtra(EXTRA_SYSTEM_AUDIO, true)
                 val micDeviceId = intent.getIntExtra(EXTRA_MIC_DEVICE_ID, -1)
+                micGainPct = intent.getIntExtra(EXTRA_MIC_GAIN_PCT, 100).coerceIn(50, 400)
                 val projCode = intent.getIntExtra(EXTRA_PROJ_RESULT_CODE, Activity.RESULT_CANCELED)
                 @Suppress("DEPRECATION")
                 val projData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -154,6 +170,17 @@ class AudioStreamService : Service() {
                     failAndStop("Failed to start MediaProjection.")
                     return
                 }
+                // Required on Android 14+ (API 34+) so the OS never silently terminates capture
+                val cb = object : MediaProjection.Callback() {
+                    override fun onStop() {
+                        if (running.get()) {
+                            stopStreaming("Screen/audio capture stopped by system.")
+                            stopSelf()
+                        }
+                    }
+                }
+                proj.registerCallback(cb, Handler(Looper.getMainLooper()))
+                mediaProjectionCallback = cb
                 mediaProjection = proj
 
                 val captureCfg = AudioPlaybackCaptureConfiguration.Builder(proj)
@@ -222,11 +249,13 @@ class AudioStreamService : Service() {
             val chunkShorts = blockSize * channels
             val pcmBuf = ShortArray(chunkShorts)
             var lastStatsTime = System.currentTimeMillis()
+            var windowPeak = 0
 
             try {
                 record.startRecording()
                 while (running.get()) {
                     var filled = 0
+                    var readError = 0
                     while (filled < chunkShorts && running.get()) {
                         val read = record.read(
                             pcmBuf,
@@ -234,13 +263,47 @@ class AudioStreamService : Service() {
                             chunkShorts - filled,
                             AudioRecord.READ_BLOCKING
                         )
-                        if (read <= 0) {
+                        if (read < 0) {
+                            readError = read
+                            break
+                        }
+                        if (read == 0) {
                             break
                         }
                         filled += read
                     }
                     if (!running.get()) break
+                    if (readError < 0) {
+                        telemetry = telemetry.copy(
+                            running = false,
+                            status = "AudioRecord read error ($readError) — restart stream."
+                        )
+                        break
+                    }
                     if (filled == chunkShorts) {
+                        // Apply optional live Mic Input Boost (with gentle soft-limiter) and track peak level
+                        val gain = if (!systemAudio) micGainPct / 100.0f else 1.0f
+                        var chunkPeak = 0
+                        if (gain != 1.0f) {
+                            for (i in 0 until chunkShorts) {
+                                val scaled = (pcmBuf[i] / 32768.0f) * gain
+                                val limited = if (abs(scaled) > 0.90f) {
+                                    (tanh(scaled.toDouble()) * 0.98).toFloat()
+                                } else {
+                                    scaled
+                                }
+                                val out = (limited * 32767.0f).roundToInt().coerceIn(-32768, 32767)
+                                pcmBuf[i] = out.toShort()
+                                val a = abs(out)
+                                if (a > chunkPeak) chunkPeak = a
+                            }
+                        } else {
+                            for (i in 0 until chunkShorts) {
+                                val a = abs(pcmBuf[i].toInt())
+                                if (a > chunkPeak) chunkPeak = a
+                            }
+                        }
+                        if (chunkPeak > windowPeak) windowPeak = chunkPeak
                         NativeStreamer.nativeSendSamples(handle, pcmBuf, chunkShorts)
                     }
 
@@ -248,6 +311,8 @@ class AudioStreamService : Service() {
                     if (now - lastStatsTime >= 350L) {
                         lastStatsTime = now
                         val s = NativeStreamer.nativeGetStats(handle)
+                        val peakPct = ((windowPeak * 100.0) / 32767.0).roundToInt().coerceIn(0, 100)
+                        windowPeak = (windowPeak * 0.35).roundToInt()
                         val activeLabel = if (!systemAudio && record.routedDevice != null) {
                             "Mic: ${AudioDeviceUtils.describeDevice(record.routedDevice)} (Mono) • " +
                                 "${if (useFlac) "FLAC" else "PCM"} • $blockSize samples"
@@ -263,7 +328,8 @@ class AudioStreamService : Service() {
                                 rawKbps = s[2] / 10.0,
                                 compPct = s[3] / 10.0,
                                 rttMs = if (s[4] >= 0) s[4] / 1000.0 else -1.0,
-                                modeLabel = activeLabel
+                                modeLabel = activeLabel,
+                                inputPeakPct = peakPct
                             )
                         }
                     }
@@ -280,9 +346,9 @@ class AudioStreamService : Service() {
         bufferBytes: Int,
         micDeviceId: Int
     ): AudioRecord {
-        // IMPORTANT: Use MIC / UNPROCESSED / CAMCORDER (never VOICE_COMMUNICATION when using
-        // built-in mic!) so Android keeps Bluetooth headphones in high-quality A2DP stereo mode
-        // during simultaneous PC -> Tablet listening + Tablet Built-in Mic -> PC streaming!
+        // IMPORTANT: Use MIC first (never UNPROCESSED first — raw MEMS ADC is -30 dB too quiet,
+        // and never VOICE_COMMUNICATION for built-in mic — that forces Bluetooth headphones into
+        // low-quality mono SCO!). MIC gives proper vocal preamp gain AND keeps BT A2DP stereo!
         val preferred = AudioDeviceUtils.findInputDeviceById(this, micDeviceId)
         val wantBtSco = preferred?.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO
         val sources = if (wantBtSco) {
@@ -292,9 +358,9 @@ class AudioStreamService : Service() {
             )
         } else {
             intArrayOf(
-                MediaRecorder.AudioSource.UNPROCESSED,
                 MediaRecorder.AudioSource.MIC,
                 MediaRecorder.AudioSource.CAMCORDER,
+                MediaRecorder.AudioSource.UNPROCESSED,
                 MediaRecorder.AudioSource.VOICE_COMMUNICATION
             )
         }
@@ -376,9 +442,11 @@ class AudioStreamService : Service() {
         audioRecord = null
 
         try {
+            mediaProjectionCallback?.let { mediaProjection?.unregisterCallback(it) }
             mediaProjection?.stop()
         } catch (_: Exception) {
         }
+        mediaProjectionCallback = null
         mediaProjection = null
 
         if (nativeHandle != 0L) {

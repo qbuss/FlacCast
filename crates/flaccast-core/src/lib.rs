@@ -165,4 +165,43 @@ mod e2e_tests {
             jb.buffered_ms()
         );
     }
+
+    #[test]
+    fn mono_mic_flac_udp_and_utf8_control_truncation() {
+        use crate::protocol::encode_control;
+
+        // 1. Verify mono 48 kHz microphone FLAC encode -> decode -> stereo WASAPI f32 playback
+        let mut enc = FlacFrameEncoder::new();
+        let mut dec = FlacFrameDecoder::new();
+        let mut jb = AudioJitterBuffer::new(48000, 2, 20.0);
+        let mut flac = Vec::new();
+        let mut decoded = Vec::new();
+
+        for f in 0..20u32 {
+            let pcm: Vec<i16> = (0..256)
+                .map(|i| {
+                    let t = (f as usize * 256 + i) as f64 / 48000.0;
+                    (f64::sin(2.0 * std::f64::consts::PI * 440.0 * t) * 12000.0) as i16
+                })
+                .collect();
+            enc.encode_frame(&pcm, 1, 48000, f, &mut flac).unwrap();
+            dec.decode_frame(&flac, &mut decoded).unwrap();
+            assert_eq!(decoded, pcm);
+            jb.configure(48000, 1);
+            jb.push_packet(f, decoded.clone());
+        }
+        let mut out = vec![0.0f32; 480 * 2];
+        jb.pop_output_f32_resampled(&mut out, 2, 48000);
+        let peak = out.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+        assert!(peak > 0.25, "Expected strong mono->stereo output peak, got {peak}");
+
+        // 2. Verify encode_control safely truncates multi-byte UTF-8 device lists without invalid UTF-8
+        let long_polish = "devices=".to_string() + &"Głośniki USB DAC (Łódź)||".repeat(120);
+        let mut pkt = Vec::new();
+        encode_control(PacketType::CtrlState, 1, &long_polish, &mut pkt);
+        let hdr = PacketHeader::decode(&pkt).unwrap();
+        let body = &pkt[HEADER_SIZE..HEADER_SIZE + hdr.payload_len as usize];
+        let text = std::str::from_utf8(body).expect("Truncated control payload must remain valid UTF-8");
+        assert!(text.starts_with("devices=Głośniki"));
+    }
 }

@@ -4,7 +4,7 @@
 use crate::audio_out::{list_output_devices, AudioOutput, OutputState};
 use crate::sender::{CaptureKind, SenderConfig, SenderHandle, SenderShared};
 use chrono::Local;
-use flaccast_core::auth::{DeviceTrustStore, PendingTrustRequest, VerifyOutcome};
+use flaccast_core::auth::{now_unix_ms, DeviceTrustStore, PendingTrustRequest, VerifyOutcome};
 use flaccast_core::flac::{FlacFileWriter, FlacFrameDecoder};
 use flaccast_core::protocol::{
     decode_ping_pong_timestamp, encode_control, encode_ping_pong, format_discovery_reply, Codec,
@@ -12,6 +12,7 @@ use flaccast_core::protocol::{
     HEADER_SIZE, MAX_UDP_PACKET_SIZE,
 };
 use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::net::{SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -113,6 +114,7 @@ pub struct PcControlBridge {
 
     // Dedicated Send-safe channel to the background thread owning non-Send `cpal::Stream`s
     audio_cmd_tx: Mutex<mpsc::Sender<AudioMgrCmd>>,
+    peer_clock_offsets: Mutex<HashMap<String, i64>>,
 
     pub last_remote_notice: Mutex<Option<String>>,
 }
@@ -187,6 +189,7 @@ impl PcControlBridge {
             tx_shared,
             tx_active: AtomicBool::new(false),
             audio_cmd_tx: Mutex::new(cmd_tx),
+            peer_clock_offsets: Mutex::new(HashMap::new()),
             last_remote_notice: Mutex::new(None),
         };
 
@@ -284,29 +287,64 @@ impl PcControlBridge {
     }
 
     /// Send a signed Ed25519 control command (`CtrlGet` if `cmd` empty, else `CtrlSet`) to a remote peer.
+    /// Automatically syncs peer clock offset if PC and phone wall clocks differ by > 2 minutes.
     pub fn send_signed_control(&self, ip: &str, port: u16, cmd: &str) -> Option<String> {
-        let target: SocketAddr = format!("{}:{port}", ip.trim()).parse().ok()?;
+        let ip_clean = ip.trim();
+        let target: SocketAddr = format!("{ip_clean}:{port}").parse().ok()?;
         let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
-        let _ = sock.set_read_timeout(Some(Duration::from_millis(450)));
-
-        let envelope = self.trust.lock().sign_envelope(cmd);
-        let mut pkt = Vec::with_capacity(envelope.len() + 32);
+        let timeout_ms = if cmd.is_empty() { 1000 } else { 2500 };
+        let _ = sock.set_read_timeout(Some(Duration::from_millis(timeout_ms)));
         let ptype = if cmd.is_empty() {
             PacketType::CtrlGet
         } else {
             PacketType::CtrlSet
         };
-        encode_control(ptype, 1, &envelope, &mut pkt);
-        sock.send_to(&pkt, target).ok()?;
 
-        let mut rx_buf = [0u8; MAX_UDP_PACKET_SIZE];
-        let (len, _) = sock.recv_from(&mut rx_buf).ok()?;
-        let hdr = PacketHeader::decode(&rx_buf[..len])?;
-        if hdr.packet_type != PacketType::CtrlState {
-            return None;
+        for attempt in 0..2 {
+            let offset = self
+                .peer_clock_offsets
+                .lock()
+                .get(ip_clean)
+                .copied()
+                .unwrap_or(0);
+            let ts_ms = (now_unix_ms() as i64).saturating_add(offset).max(0) as u64;
+            let envelope = self.trust.lock().sign_envelope_at(cmd, ts_ms);
+            let mut pkt = Vec::with_capacity(envelope.len() + 32);
+            encode_control(ptype, (attempt + 1) as u32, &envelope, &mut pkt);
+            sock.send_to(&pkt, target).ok()?;
+
+            let mut rx_buf = [0u8; MAX_UDP_PACKET_SIZE];
+            let (len, _) = sock.recv_from(&mut rx_buf).ok()?;
+            let hdr = PacketHeader::decode(&rx_buf[..len])?;
+            if hdr.packet_type != PacketType::CtrlState {
+                return None;
+            }
+            let payload = &rx_buf[HEADER_SIZE..HEADER_SIZE + hdr.payload_len as usize];
+            let reply = std::str::from_utf8(payload).ok()?.to_string();
+
+            let mut server_ts: Option<u64> = None;
+            let mut clock_skew = false;
+            for line in reply.lines() {
+                if let Some((k, v)) = line.split_once('=') {
+                    match k.trim() {
+                        "server_ts" => server_ts = v.trim().parse().ok(),
+                        "auth_err" if v.trim() == "clock_skew" => clock_skew = true,
+                        _ => {}
+                    }
+                }
+            }
+            if let Some(sts) = server_ts {
+                let new_off = (sts as i64).saturating_sub(now_unix_ms() as i64);
+                self.peer_clock_offsets
+                    .lock()
+                    .insert(ip_clean.to_string(), new_off);
+            }
+            if clock_skew && attempt == 0 && server_ts.is_some() {
+                continue;
+            }
+            return Some(reply);
         }
-        let payload = &rx_buf[HEADER_SIZE..HEADER_SIZE + hdr.payload_len as usize];
-        std::str::from_utf8(payload).ok().map(|s| s.to_string())
+        None
     }
 }
 
@@ -453,6 +491,7 @@ fn stop_recording_shared(
 
 fn build_control_state_payload(
     caller_trusted: bool,
+    auth_err: &str,
     recorder: &Arc<Mutex<Option<RecorderState>>>,
     ctrl: &PcControlBridge,
 ) -> String {
@@ -461,6 +500,7 @@ fn build_control_state_payload(
         (t.pubkey_hex(), t.fingerprint(), t.device_name.clone())
     };
     let auth = if caller_trusted { "trusted" } else { "untrusted" };
+    let server_ts = now_unix_ms();
     let mode = match *ctrl.mode.lock() {
         PcMode::Receive => "receive",
         PcMode::Send => "send",
@@ -520,6 +560,7 @@ fn build_control_state_payload(
 
     format!(
         "peer_pub={peer_pub}\npeer_fp={peer_fp}\npeer_name={peer_name}\npeer_kind=pc\nauth={auth}\n\
+         auth_err={auth_err}\nserver_ts={server_ts}\n\
          mode={mode}\ntx_running={tx_running}\ntx_target={tx_target}\ntx_source={tx_source}\n\
          tx_codec={tx_codec}\ntx_block={}\ntx_gain={tx_gain}\nrx_running=1\n\
          vol={vol}\nmute={mute}\nlatency={lat}\neff_latency={eff_lat}\nauto_jitter={auto_j}\n\
@@ -735,26 +776,32 @@ fn run_receiver_loop(
                     }
                     PacketType::Pong | PacketType::CtrlState => continue,
                     PacketType::CtrlGet => {
-                        let caller_trusted = if let Ok(raw) = std::str::from_utf8(payload) {
+                        let mut caller_trusted = false;
+                        let mut auth_err = "";
+                        if let Ok(raw) = std::str::from_utf8(payload) {
                             if raw.contains("\n---\n") {
-                                matches!(
-                                    ctrl.trust.lock().verify_envelope(raw),
-                                    VerifyOutcome::Authorized { .. }
-                                )
-                            } else {
-                                false
+                                match ctrl.trust.lock().verify_envelope(raw) {
+                                    VerifyOutcome::Authorized { .. } => caller_trusted = true,
+                                    VerifyOutcome::Rejected("timestamp out of range") => {
+                                        auth_err = "clock_skew";
+                                    }
+                                    _ => {}
+                                }
                             }
-                        } else {
-                            false
-                        };
-                        let state_str =
-                            build_control_state_payload(caller_trusted, &recorder, &ctrl);
+                        }
+                        let state_str = build_control_state_payload(
+                            caller_trusted,
+                            auth_err,
+                            &recorder,
+                            &ctrl,
+                        );
                         encode_control(PacketType::CtrlState, hdr.seq, &state_str, &mut reply_buf);
                         let _ = socket.send_to(&reply_buf, src);
                         continue;
                     }
                     PacketType::CtrlSet => {
                         let mut caller_trusted = false;
+                        let mut auth_err = "";
                         if let Ok(raw) = std::str::from_utf8(payload) {
                             let outcome = ctrl.trust.lock().verify_envelope(raw);
                             match outcome {
@@ -786,11 +833,20 @@ fn run_receiver_loop(
                                         "New Ed25519 trust request: {peer_name} [{fingerprint}]"
                                     ));
                                 }
-                                VerifyOutcome::Rejected(_) => {}
+                                VerifyOutcome::Rejected("timestamp out of range") => {
+                                    auth_err = "clock_skew";
+                                }
+                                VerifyOutcome::Rejected(reason) => {
+                                    auth_err = reason;
+                                }
                             }
                         }
-                        let state_str =
-                            build_control_state_payload(caller_trusted, &recorder, &ctrl);
+                        let state_str = build_control_state_payload(
+                            caller_trusted,
+                            auth_err,
+                            &recorder,
+                            &ctrl,
+                        );
                         encode_control(PacketType::CtrlState, hdr.seq, &state_str, &mut reply_buf);
                         let _ = socket.send_to(&reply_buf, src);
                         continue;

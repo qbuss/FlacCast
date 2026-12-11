@@ -205,9 +205,13 @@ impl DeviceTrustStore {
         let _ = fs::write(&path, content);
     }
 
-    /// Sign a control command (or pair request) with our Ed25519 private key.
+    /// Sign a control command (or pair request) with our Ed25519 private key using local clock.
     pub fn sign_envelope(&self, body: &str) -> String {
-        let ts_ms = now_unix_ms();
+        self.sign_envelope_at(body, now_unix_ms())
+    }
+
+    /// Sign a control command using an explicit Unix millisecond timestamp (e.g. peer-synced clock).
+    pub fn sign_envelope_at(&self, body: &str, ts_ms: u64) -> String {
         let nonce = OsRng.next_u64();
         let msg = format!("{ts_ms}|{nonce}|{body}");
         let sig: Signature = self.signing_key.sign(msg.as_bytes());
@@ -332,7 +336,7 @@ fn sanitize_label(s: &str) -> String {
     }
 }
 
-fn now_unix_ms() -> u64 {
+pub fn now_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -390,6 +394,19 @@ mod tests {
         let pc_reloaded = DeviceTrustStore::load_or_create(&dir_b, "MyPC (PC)".into());
         assert_eq!(pc_reloaded.pubkey_hex(), pc.pubkey_hex());
         assert!(pc_reloaded.is_trusted(&phone.pubkey_hex()));
+
+        // 6. Clock skew (+3 hours) is rejected, then succeeds immediately when signed with server_ts
+        let skewed_ts = now_unix_ms() + 3 * 3600 * 1000;
+        let skewed_env = phone.sign_envelope_at("vol=80", skewed_ts);
+        assert_eq!(
+            pc.verify_envelope(&skewed_env),
+            VerifyOutcome::Rejected("timestamp out of range")
+        );
+        let synced_env = phone.sign_envelope_at("vol=80", now_unix_ms());
+        assert!(matches!(
+            pc.verify_envelope(&synced_env),
+            VerifyOutcome::Authorized { body, .. } if body == "vol=80"
+        ));
 
         let _ = fs::remove_dir_all(&dir_a);
         let _ = fs::remove_dir_all(&dir_b);

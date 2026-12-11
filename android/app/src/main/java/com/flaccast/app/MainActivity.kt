@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -30,6 +31,7 @@ import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textfield.TextInputEditText
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 class MainActivity : AppCompatActivity() {
 
@@ -54,6 +56,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rbSystemAudio: RadioButton
     private lateinit var spSendMicDevice: Spinner
     private lateinit var btnRefreshSendMics: MaterialButton
+    private lateinit var tvSendMicGainLabel: TextView
+    private lateinit var sbSendMicGain: SeekBar
     private lateinit var rbFlac: RadioButton
     private lateinit var rb256: RadioButton
     private lateinit var btnToggleStream: MaterialButton
@@ -71,6 +75,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvRxStats: TextView
     private lateinit var spRxMicDevice: Spinner
     private lateinit var btnRefreshRxMics: MaterialButton
+    private lateinit var tvRxMicGainLabel: TextView
+    private lateinit var sbRxMicGain: SeekBar
     private lateinit var btnToggleDuplexMic: MaterialButton
     private lateinit var tvDuplexMicStats: TextView
 
@@ -114,10 +120,12 @@ class MainActivity : AppCompatActivity() {
     private var draggingRxVol = false
     private var draggingRxLat = false
 
-    // Microphone input device selection (shared across Send & Receive Full-Duplex)
+    // Microphone input device & gain selection (shared across Send & Receive Full-Duplex)
     private var micDevices: List<MicDeviceOption> = emptyList()
     private var selectedMicId: Int = -1
+    private var micGainPct: Int = 100
     private var updatingMicSpinners = false
+    private var updatingMicGainSliders = false
     private var pendingForceMicOnly = false
     private var activeStreamIsSystemAudio = false
 
@@ -127,12 +135,15 @@ class MainActivity : AppCompatActivity() {
     private var pcRecording = false
     private var pcPeerPub = ""
     private var pcPeerName = "PC"
+    private var pcConnected = false
     private var pcAuthTrusted = false
     private var draggingPcLatency = false
     private var draggingPcVolume = false
     private var draggingPcTxGain = false
     private var updatingPcUiFromRemote = false
     private var lastPendingRendered = ""
+    private val pcCtrlSeq = AtomicLong(0L)
+    private var lastPcSeekSendAt = 0L
 
     private val uiHandler = Handler(Looper.getMainLooper())
     private val prefs by lazy { getSharedPreferences("flaccast_prefs", Context.MODE_PRIVATE) }
@@ -176,9 +187,16 @@ class MainActivity : AppCompatActivity() {
                 runDiscovery(silent = true)
             }
             if (currentTab != Tab.TRUST && (now - lastPcPollAt >= 1500L)) {
-                val ip = etIp.text?.toString()?.trim().orEmpty()
+                var ip = etIp.text?.toString()?.trim().orEmpty()
+                if (ip.isBlank()) {
+                    val activeSenderIp = AudioReceiveService.telemetry.sender.substringBefore(':').trim()
+                    if (activeSenderIp.isNotBlank()) {
+                        etIp.setText(activeSenderIp)
+                        ip = activeSenderIp
+                    }
+                }
                 if (ip.isNotBlank()) {
-                    sendPcControlCommand("")
+                    sendPcControlCommand("", userInitiated = false)
                 }
             }
             uiHandler.postDelayed(this, 300L)
@@ -223,6 +241,8 @@ class MainActivity : AppCompatActivity() {
         rbSystemAudio = findViewById(R.id.rbSystemAudio)
         spSendMicDevice = findViewById(R.id.spSendMicDevice)
         btnRefreshSendMics = findViewById(R.id.btnRefreshSendMics)
+        tvSendMicGainLabel = findViewById(R.id.tvSendMicGainLabel)
+        sbSendMicGain = findViewById(R.id.sbSendMicGain)
         rbFlac = findViewById(R.id.rbFlac)
         rb256 = findViewById(R.id.rb256)
         btnToggleStream = findViewById(R.id.btnToggleStream)
@@ -239,6 +259,8 @@ class MainActivity : AppCompatActivity() {
         tvRxStats = findViewById(R.id.tvRxStats)
         spRxMicDevice = findViewById(R.id.spRxMicDevice)
         btnRefreshRxMics = findViewById(R.id.btnRefreshRxMics)
+        tvRxMicGainLabel = findViewById(R.id.tvRxMicGainLabel)
+        sbRxMicGain = findViewById(R.id.sbRxMicGain)
         btnToggleDuplexMic = findViewById(R.id.btnToggleDuplexMic)
         tvDuplexMicStats = findViewById(R.id.tvDuplexMicStats)
 
@@ -293,7 +315,24 @@ class MainActivity : AppCompatActivity() {
         btnRxMute.text = if (rxMuted) "Unmute" else "Mute"
 
         selectedMicId = prefs.getInt("selected_mic_id", -1)
+        micGainPct = prefs.getInt("mic_gain_pct", 100).coerceIn(50, 400)
+        syncMicGainUi(micGainPct)
         refreshMicDevices()
+    }
+
+    private fun syncMicGainUi(pct: Int) {
+        val clamped = pct.coerceIn(50, 400)
+        micGainPct = clamped
+        updatingMicGainSliders = true
+        try {
+            val prog = clamped - 50
+            if (sbSendMicGain.progress != prog) sbSendMicGain.progress = prog
+            if (sbRxMicGain.progress != prog) sbRxMicGain.progress = prog
+            tvSendMicGainLabel.text = "Mic Input Boost: $clamped %"
+            tvRxMicGainLabel.text = "Mic Input Boost: $clamped %"
+        } finally {
+            updatingMicGainSliders = false
+        }
     }
 
     private fun refreshMicDevices() {
@@ -357,6 +396,27 @@ class MainActivity : AppCompatActivity() {
         }
         spSendMicDevice.onItemSelectedListener = micListener
         spRxMicDevice.onItemSelectedListener = micListener
+
+        val micGainListener = object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (updatingMicGainSliders) return
+                val pct = (progress + 50).coerceIn(50, 400)
+                syncMicGainUi(pct)
+                if (fromUser) {
+                    prefs.edit().putInt("mic_gain_pct", pct).apply()
+                    if (AudioStreamService.telemetry.running) {
+                        startService(Intent(this@MainActivity, AudioStreamService::class.java).apply {
+                            action = AudioStreamService.ACTION_SET_MIC_GAIN
+                            putExtra(AudioStreamService.EXTRA_MIC_GAIN_PCT, pct)
+                        })
+                    }
+                }
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        }
+        sbSendMicGain.setOnSeekBarChangeListener(micGainListener)
+        sbRxMicGain.setOnSeekBarChangeListener(micGainListener)
 
         btnToggleStream.setOnClickListener {
             if (AudioStreamService.telemetry.running) {
@@ -452,14 +512,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupPcRemoteListeners() {
-        btnPcSync.setOnClickListener { sendPcControlCommand("refresh_devices=1") }
+        btnPcSync.setOnClickListener {
+            val cmd = if (pcAuthTrusted) "refresh_devices=1" else ""
+            sendPcControlCommand(cmd, userInitiated = true, showSyncToast = true)
+        }
 
         btnRequestTrust.setOnClickListener {
             // Also trust the PC locally when user explicitly pairs with it!
             if (pcPeerPub.isNotBlank()) {
                 NativeStreamer.nativeTrustPeer(pcPeerPub, pcPeerName)
             }
-            sendPcControlCommand("pair_request=1")
+            sendPcControlCommand("pair_request=1", userInitiated = true)
             Toast.makeText(
                 this,
                 "Trust request sent — click 'TRUST' on your PC!",
@@ -477,30 +540,30 @@ class MainActivity : AppCompatActivity() {
             if (!AudioReceiveService.telemetry.listening) {
                 requestNotifAndStartReceive()
             }
-            sendPcControlCommand("mode=send\ntx_target=self:$rxPort\ntx_start=1")
+            sendPcControlCommand("mode=send\ntx_target=self:$rxPort\ntx_start=1", userInitiated = true)
         }
 
         btnPcStopSend.setOnClickListener {
-            sendPcControlCommand("tx_start=0")
+            sendPcControlCommand("tx_start=0", userInitiated = true)
         }
 
         btnPcModeReceive.setOnClickListener {
-            sendPcControlCommand("mode=receive")
+            sendPcControlCommand("mode=receive", userInitiated = true)
         }
 
-        btnPcSrcNoApo.setOnClickListener { sendPcControlCommand("tx_source=process_loopback") }
-        btnPcSrcLoopback.setOnClickListener { sendPcControlCommand("tx_source=endpoint_loopback") }
-        btnPcSrcMic.setOnClickListener { sendPcControlCommand("tx_source=mic") }
+        btnPcSrcNoApo.setOnClickListener { sendPcControlCommand("tx_source=process_loopback", userInitiated = true) }
+        btnPcSrcLoopback.setOnClickListener { sendPcControlCommand("tx_source=endpoint_loopback", userInitiated = true) }
+        btnPcSrcMic.setOnClickListener { sendPcControlCommand("tx_source=mic", userInitiated = true) }
 
         sbPcTxGain.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 tvPcTxGainLabel.text = "PC Send Gain (PC -> Phone): $progress %"
-                if (fromUser) sendPcControlCommand("tx_gain=$progress")
+                if (fromUser) sendPcControlThrottled("tx_gain=$progress")
             }
             override fun onStartTrackingTouch(seekBar: SeekBar?) { draggingPcTxGain = true }
             override fun onStopTrackingTouch(seekBar: SeekBar?) {
                 draggingPcTxGain = false
-                sendPcControlCommand("tx_gain=${seekBar?.progress ?: 100}")
+                sendPcControlCommand("tx_gain=${seekBar?.progress ?: 100}", userInitiated = true)
             }
         })
 
@@ -508,7 +571,7 @@ class MainActivity : AppCompatActivity() {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
                 if (updatingPcUiFromRemote) return
                 val dev = pcDevices.getOrNull(pos) ?: return
-                sendPcControlCommand("device=$dev")
+                sendPcControlCommand("device=$dev", userInitiated = true)
             }
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
@@ -517,42 +580,50 @@ class MainActivity : AppCompatActivity() {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 val ms = progress + 5
                 tvPcLatencyLabel.text = "PC Buffer (lag): $ms ms"
-                if (fromUser) sendPcControlCommand("latency=$ms")
+                if (fromUser) sendPcControlThrottled("latency=$ms")
             }
             override fun onStartTrackingTouch(seekBar: SeekBar?) { draggingPcLatency = true }
             override fun onStopTrackingTouch(seekBar: SeekBar?) {
                 draggingPcLatency = false
-                sendPcControlCommand("latency=${(seekBar?.progress ?: 20) + 5}")
+                sendPcControlCommand("latency=${(seekBar?.progress ?: 20) + 5}", userInitiated = true)
             }
         })
 
         swPcAutoJitter.setOnCheckedChangeListener { _, isChecked ->
             if (updatingPcUiFromRemote) return@setOnCheckedChangeListener
-            sendPcControlCommand("auto_jitter=${if (isChecked) 1 else 0}")
+            sendPcControlCommand("auto_jitter=${if (isChecked) 1 else 0}", userInitiated = true)
         }
 
         sbPcVolume.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 tvPcVolLabel.text = "PC Output Volume (Phone -> PC): $progress %"
-                if (fromUser) sendPcControlCommand("vol=$progress")
+                if (fromUser) sendPcControlThrottled("vol=$progress")
             }
             override fun onStartTrackingTouch(seekBar: SeekBar?) { draggingPcVolume = true }
             override fun onStopTrackingTouch(seekBar: SeekBar?) {
                 draggingPcVolume = false
-                sendPcControlCommand("vol=${seekBar?.progress ?: 100}")
+                sendPcControlCommand("vol=${seekBar?.progress ?: 100}", userInitiated = true)
             }
         })
 
         btnPcMute.setOnClickListener {
-            sendPcControlCommand("mute=${if (!pcMuted) 1 else 0}")
+            sendPcControlCommand("mute=${if (!pcMuted) 1 else 0}", userInitiated = true)
         }
 
         btnPcRecord.setOnClickListener {
-            sendPcControlCommand("record=${if (!pcRecording) 1 else 0}")
+            sendPcControlCommand("record=${if (!pcRecording) 1 else 0}", userInitiated = true)
         }
 
         btnPcResetStats.setOnClickListener {
-            sendPcControlCommand("reset_stats=1")
+            sendPcControlCommand("reset_stats=1", userInitiated = true)
+        }
+    }
+
+    private fun sendPcControlThrottled(cmd: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastPcSeekSendAt >= 80L) {
+            lastPcSeekSendAt = now
+            sendPcControlCommand(cmd, userInitiated = false)
         }
     }
 
@@ -690,14 +761,46 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun sendPcControlCommand(cmd: String) {
-        val ip = etIp.text?.toString()?.trim().orEmpty()
+    private fun sendPcControlCommand(
+        cmd: String,
+        userInitiated: Boolean = false,
+        showSyncToast: Boolean = false
+    ) {
+        var ip = etIp.text?.toString()?.trim().orEmpty()
+        if (ip.isBlank()) {
+            val activeSenderIp = AudioReceiveService.telemetry.sender.substringBefore(':').trim()
+            if (activeSenderIp.isNotBlank()) {
+                etIp.setText(activeSenderIp)
+                ip = activeSenderIp
+            }
+        }
         val port = etPort.text?.toString()?.trim()?.toIntOrNull() ?: 55100
-        if (ip.isBlank()) return
+        if (ip.isBlank()) {
+            if (userInitiated) {
+                tvPcRemoteStatus.text = "No target PC IP — scan or enter PC IP on the SEND tab first."
+                tvPcRemoteStatus.setTextColor(Color.parseColor("#FCA5A5"))
+                Toast.makeText(this, "Select or enter your PC IP on the SEND tab first", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
 
-        if (cmd.isEmpty() && !pcSyncInFlight.compareAndSet(false, true)) return
-        if (cmd.isNotEmpty()) pcSyncInFlight.set(true)
+        if (userInitiated && cmd.isNotEmpty() && cmd != "pair_request=1" && pcConnected && !pcAuthTrusted) {
+            Toast.makeText(
+                this,
+                "PC has not trusted this device yet — tap 'Request Trust on PC' and click TRUST on PC!",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+
+        if (!userInitiated && cmd.isEmpty() && !pcSyncInFlight.compareAndSet(false, true)) return
+        if (userInitiated || cmd.isNotEmpty()) pcSyncInFlight.set(true)
         lastPcPollAt = System.currentTimeMillis()
+
+        val reqSeq = pcCtrlSeq.incrementAndGet()
+        if (showSyncToast) {
+            tvPcRemoteStatus.text = "Syncing with $ip:$port..."
+            tvPcRemoteStatus.setTextColor(Color.parseColor("#38BDF8"))
+        }
 
         Thread {
             val reply = try {
@@ -707,15 +810,30 @@ class MainActivity : AppCompatActivity() {
             } finally {
                 pcSyncInFlight.set(false)
             }
-            runOnUiThread { applyPcRemoteState(reply, ip, port) }
+            runOnUiThread {
+                // Ignore stale background polls if a newer command already went out
+                if (!userInitiated && reqSeq < pcCtrlSeq.get()) return@runOnUiThread
+                applyPcRemoteState(reply, ip, port)
+                if (showSyncToast) {
+                    val msg = when {
+                        reply.isBlank() -> "No reply from $ip:$port — check PC app & Windows Firewall"
+                        pcAuthTrusted -> "Synced with $pcPeerName (Trusted)"
+                        else -> "Connected to $pcPeerName — tap 'Request Trust on PC' to enable control"
+                    }
+                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                }
+            }
         }.start()
     }
 
     private fun applyPcRemoteState(raw: String, ip: String, port: Int) {
         if (raw.isBlank()) {
-            tvPcRemoteStatus.text = "No reply from $ip:$port (keep flaccast-pc.exe running)"
+            pcConnected = false
+            pcAuthTrusted = false
+            tvPcRemoteStatus.text = "No reply from $ip:$port (keep flaccast-pc running & allow UDP $port in Firewall)"
+            tvPcRemoteStatus.setTextColor(Color.parseColor("#FCA5A5"))
             btnRequestTrust.visibility = View.GONE
-            llPcControlsBody.alpha = 0.45f
+            llPcControlsBody.alpha = 0.55f
             return
         }
 
@@ -725,10 +843,12 @@ class MainActivity : AppCompatActivity() {
             if (idx > 0) map[line.substring(0, idx).trim()] = line.substring(idx + 1).trim()
         }
 
+        pcConnected = true
         pcPeerPub = map["peer_pub"].orEmpty()
         val fp = map["peer_fp"].orEmpty()
         pcPeerName = map["peer_name"] ?: "PC"
         pcAuthTrusted = map["auth"] == "trusted"
+        val authErr = map["auth_err"].orEmpty()
         val mode = map["mode"] ?: "receive"
         val txRunning = map["tx_running"] == "1"
         val txSrc = map["tx_source"] ?: "process_loopback"
@@ -753,7 +873,11 @@ class MainActivity : AppCompatActivity() {
 
         updatingPcUiFromRemote = true
         try {
-            val authBadge = if (pcAuthTrusted) "TRUSTED" else "UNTRUSTED"
+            val authBadge = when {
+                pcAuthTrusted -> "TRUSTED"
+                authErr.isNotBlank() -> "UNTRUSTED ($authErr)"
+                else -> "UNTRUSTED — tap Request Trust"
+            }
             val modeBadge = if (txRunning) "SENDING" else mode.uppercase(Locale.US)
             tvPcRemoteStatus.text =
                 "$pcPeerName [$fp] • $authBadge • Mode: $modeBadge\nDAC ${dacSr}Hz • Buf ${bufMs}ms • Underruns: $underruns • Lost: $lost"
@@ -762,7 +886,7 @@ class MainActivity : AppCompatActivity() {
             )
 
             btnRequestTrust.visibility = if (pcAuthTrusted) View.GONE else View.VISIBLE
-            llPcControlsBody.alpha = if (pcAuthTrusted) 1.0f else 0.45f
+            llPcControlsBody.alpha = if (pcAuthTrusted) 1.0f else 0.55f
 
             highlightSourceButton(btnPcSrcNoApo, txSrc == "process_loopback")
             highlightSourceButton(btnPcSrcLoopback, txSrc == "endpoint_loopback")
@@ -960,7 +1084,12 @@ class MainActivity : AppCompatActivity() {
         pendingForceMicOnly = false
         if (wantSystemAudio) {
             val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            projectionLauncher.launch(mgr.createScreenCaptureIntent())
+            val captureIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                mgr.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+            } else {
+                mgr.createScreenCaptureIntent()
+            }
+            projectionLauncher.launch(captureIntent)
         } else {
             launchSendService(systemAudio = false, projCode = Activity.RESULT_CANCELED, projData = null)
         }
@@ -980,6 +1109,7 @@ class MainActivity : AppCompatActivity() {
             putExtra(AudioStreamService.EXTRA_BLOCK_SIZE, blockSize)
             putExtra(AudioStreamService.EXTRA_SYSTEM_AUDIO, systemAudio)
             putExtra(AudioStreamService.EXTRA_MIC_DEVICE_ID, selectedMicId)
+            putExtra(AudioStreamService.EXTRA_MIC_GAIN_PCT, micGainPct)
             putExtra(AudioStreamService.EXTRA_PROJ_RESULT_CODE, projCode)
             if (projData != null) putExtra(AudioStreamService.EXTRA_PROJ_DATA, projData)
         }
@@ -1061,10 +1191,15 @@ class MainActivity : AppCompatActivity() {
             btnToggleDuplexMic.text = "STOP MIC -> PC"
             btnToggleDuplexMic.setBackgroundColor(Color.parseColor("#DC2626"))
             val rttStr = if (sendT.rttMs >= 0) String.format(Locale.US, "%.1f ms", sendT.rttMs) else "—"
+            val peakNote = if (sendT.inputPeakPct == 0 && sendT.packetsSent > 150) {
+                "0% (silence — check mic / app audio)"
+            } else {
+                "${sendT.inputPeakPct}%"
+            }
             val summary = buildString {
                 appendLine("Status:   ${sendT.status}")
                 appendLine("Mode:     ${sendT.modeLabel}")
-                appendLine(String.format(Locale.US, "Bitrate:  %.0f kbps (-%.0f%%)", sendT.netKbps, sendT.compPct))
+                appendLine(String.format(Locale.US, "Bitrate:  %.0f kbps (-%.0f%%)  •  Input: %s", sendT.netKbps, sendT.compPct, peakNote))
                 append("Ping: $rttStr  •  Packets: ${sendT.packetsSent}")
             }
             tvStats.text = summary
