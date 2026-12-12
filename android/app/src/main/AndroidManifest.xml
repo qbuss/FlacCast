@@ -15,6 +15,7 @@
 
     <application
         android:allowBackup="true"
+        android:allowAudioPlaybackCapture="true"
         android:label="FlacCast"
         android:icon="@drawable/ic_launcher_fg"
         android:roundIcon="@drawable/ic_launcher_fg"

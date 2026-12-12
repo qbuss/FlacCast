@@ -40,7 +40,8 @@ data class StreamTelemetry(
     val compPct: Double = 0.0,
     val rttMs: Double = -1.0,
     val modeLabel: String = "",
-    val inputPeakPct: Int = 0
+    val inputPeakPct: Int = 0,
+    val silenceHint: String = ""
 )
 
 class AudioStreamService : Service() {
@@ -329,6 +330,11 @@ class AudioStreamService : Service() {
                             modeLabel
                         }
                         if (s.size >= 5) {
+                            val hint = if (peakPct == 0 && s[0] > 150) {
+                                diagnoseSilence(systemAudio)
+                            } else {
+                                ""
+                            }
                             telemetry = StreamTelemetry(
                                 running = true,
                                 status = "LIVE -> $ip:$port",
@@ -338,7 +344,8 @@ class AudioStreamService : Service() {
                                 compPct = s[3] / 10.0,
                                 rttMs = if (s[4] >= 0) s[4] / 1000.0 else -1.0,
                                 modeLabel = activeLabel,
-                                inputPeakPct = peakPct
+                                inputPeakPct = peakPct,
+                                silenceHint = hint
                             )
                         }
                     }
@@ -347,6 +354,29 @@ class AudioStreamService : Service() {
                 telemetry = telemetry.copy(running = false, status = "Stream error: ${e.message}")
             }
         }, "flaccast-audio-capture").also { it.start() }
+    }
+
+    private fun diagnoseSilence(systemAudio: Boolean): String {
+        if (!systemAudio) {
+            return "SILENCE — pick another microphone or raise Mic Input Boost"
+        }
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val mediaVol = am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 1
+        if (mediaVol == 0) {
+            return "SILENCE — Media Volume is 0! Turn up tablet/phone volume."
+        }
+        val hasExternalOut = am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.any { dev ->
+            dev.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                dev.type == android.media.AudioDeviceInfo.TYPE_USB_DEVICE ||
+                dev.type == android.media.AudioDeviceInfo.TYPE_USB_HEADSET ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    dev.type == android.media.AudioDeviceInfo.TYPE_BLE_HEADSET)
+        } == true
+        return if (hasExternalOut) {
+            "SILENCE — pause/resume playback, disable Dolby Atmos, or disconnect BT/USB audio (Samsung offload blocks capture)"
+        } else {
+            "SILENCE — tap Test Beep, pause/resume media, disable Dolby Atmos, or test YouTube (Spotify/DRM apps block capture)"
+        }
     }
 
     @SuppressLint("MissingPermission")

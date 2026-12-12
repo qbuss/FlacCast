@@ -6,6 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.wifi.WifiManager
@@ -54,6 +57,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvDiscoverStatus: TextView
     private lateinit var llDiscoveredDevices: LinearLayout
     private lateinit var rbSystemAudio: RadioButton
+    private lateinit var btnTestBeep: MaterialButton
     private lateinit var spSendMicDevice: Spinner
     private lateinit var btnRefreshSendMics: MaterialButton
     private lateinit var tvSendMicGainLabel: TextView
@@ -243,6 +247,7 @@ class MainActivity : AppCompatActivity() {
         tvDiscoverStatus = findViewById(R.id.tvDiscoverStatus)
         llDiscoveredDevices = findViewById(R.id.llDiscoveredDevices)
         rbSystemAudio = findViewById(R.id.rbSystemAudio)
+        btnTestBeep = findViewById(R.id.btnTestBeep)
         spSendMicDevice = findViewById(R.id.spSendMicDevice)
         btnRefreshSendMics = findViewById(R.id.btnRefreshSendMics)
         tvSendMicGainLabel = findViewById(R.id.tvSendMicGainLabel)
@@ -391,6 +396,7 @@ class MainActivity : AppCompatActivity() {
         btnModeTrust.setOnClickListener { switchTab(Tab.TRUST) }
 
         btnDiscover.setOnClickListener { runDiscovery(silent = false) }
+        btnTestBeep.setOnClickListener { playMediaTestBeep() }
         btnRefreshSendMics.setOnClickListener { refreshMicDevices() }
         btnRefreshRxMics.setOnClickListener { refreshMicDevices() }
 
@@ -1195,6 +1201,50 @@ class MainActivity : AppCompatActivity() {
         refreshUi()
     }
 
+    private fun playMediaTestBeep() {
+        Thread {
+            try {
+                val sr = 48000
+                val frames = (sr * 0.45).toInt()
+                val buf = ShortArray(frames * 2)
+                for (i in 0 until frames) {
+                    val env = when {
+                        i < 480 -> i / 480.0
+                        i > frames - 960 -> (frames - i) / 960.0
+                        else -> 1.0
+                    }
+                    val sample = (kotlin.math.sin(2.0 * Math.PI * 440.0 * i / sr) * 14000.0 * env).toInt().toShort()
+                    buf[i * 2] = sample
+                    buf[i * 2 + 1] = sample
+                }
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .setAllowedCapturePolicy(AudioAttributes.ALLOW_CAPTURE_BY_ALL)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sr)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                            .build()
+                    )
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .setBufferSizeInBytes(buf.size * 2)
+                    .build()
+                track.write(buf, 0, buf.size)
+                track.play()
+                Thread.sleep(520)
+                track.stop()
+                track.release()
+            } catch (_: Exception) {
+            }
+        }.start()
+    }
+
     private fun saveTarget(ip: String, port: Int) {
         prefs.edit().putString("pc_ip", ip).putInt("pc_port", port).apply()
     }
@@ -1232,12 +1282,8 @@ class MainActivity : AppCompatActivity() {
             btnToggleDuplexMic.text = "STOP MIC -> PC"
             btnToggleDuplexMic.setBackgroundColor(Color.parseColor("#DC2626"))
             val rttStr = if (sendT.rttMs >= 0) String.format(Locale.US, "%.1f ms", sendT.rttMs) else "—"
-            val peakNote = if (sendT.inputPeakPct == 0 && sendT.packetsSent > 150) {
-                if (activeStreamIsSystemAudio) {
-                    "0% (SILENCE! Turn up media vol, disable Dolby Atmos, or test YouTube — Spotify/DRM apps block Android capture)"
-                } else {
-                    "0% (SILENCE — try another mic or raise Mic Input Boost)"
-                }
+            val peakNote = if (sendT.silenceHint.isNotBlank()) {
+                "0% (${sendT.silenceHint})"
             } else {
                 "${sendT.inputPeakPct}%"
             }

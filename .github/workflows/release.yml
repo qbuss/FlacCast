@@ -121,6 +121,11 @@ jobs:
     needs: [build-windows, build-android]
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository (for changelog)
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
       - name: Download Windows binary
         uses: actions/download-artifact@v8
         with:
@@ -139,29 +144,47 @@ jobs:
           sha256sum flaccast-pc-windows-x64.exe FlacCast-Android.apk > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Resolve release tag
+      - name: Resolve release tag & changelog
         id: tag
         run: |
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            echo "name=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+            TAG="${GITHUB_REF#refs/tags/}"
           else
-            echo "name=${{ inputs.release_tag }}" >> "$GITHUB_OUTPUT"
+            TAG="${{ inputs.release_tag }}"
           fi
+          echo "name=$TAG" >> "$GITHUB_OUTPUT"
+
+          PREV_TAG="$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)"
+          if [ -n "$PREV_TAG" ]; then
+            CHANGES="$(git log "${PREV_TAG}..${TAG}" --no-merges --pretty=format:'- %s')"
+          else
+            CHANGES="$(git log -n 15 --no-merges --pretty=format:'- %s')"
+          fi
+          if [ -z "$CHANGES" ]; then
+            CHANGES="- Maintenance release"
+          fi
+
+          cat > release-notes.md <<EOF
+          ## FlacCast ${TAG}
+
+          ### What's Changed
+          ${CHANGES}
+
+          ### Downloads
+          - **Windows PC (x64):** \`flaccast-pc-windows-x64.exe\` — Dual-mode Receive/Send GUI + CLI, WASAPI output with Hermite drift-sync, Windows Process Loopback (bypasses Equalizer APO), \`.flac\` recording, Ed25519 trust.
+          - **Android 10+ (ARM64 + ARMv7):** \`FlacCast-Android.apk\` — Dual-mode Send/Receive + Full-Duplex Mic, System Audio (\`AudioPlaybackCapture\`) & Microphone device picker with live boost, Receive Volume/Mute, auto LAN discovery, split Remote PC Control with Ed25519 pairing.
+          - **Checksums:** \`SHA256SUMS.txt\`
+
+          *Compiled automatically via GitHub Actions (Windows PC x64 + Android APK).*
+          EOF
+          cat release-notes.md
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.tag.outputs.name }}
           name: FlacCast ${{ steps.tag.outputs.name }}
-          body: |
-            ## FlacCast ${{ steps.tag.outputs.name }}
-
-            Compiled cleanly on GitHub Actions (`windows-latest` + `ubuntu-latest`).
-
-            ### Downloads
-            - **Windows PC (x64):** `flaccast-pc-windows-x64.exe` — Dual-mode Receive/Send GUI + CLI, WASAPI output with Hermite drift-sync, Windows Process Loopback (bypasses Equalizer APO), `.flac` recording, Ed25519 trust.
-            - **Android 10+ (ARM64 + ARMv7):** `FlacCast-Android.apk` — Dual-mode Send/Receive, System Audio (`AudioPlaybackCapture`) & Mic, Receive Volume/Mute, auto LAN discovery, Remote PC Control with Ed25519 pairing.
-            - **Checksums:** `SHA256SUMS.txt`
+          body_path: release-notes.md
           files: |
             release-assets/flaccast-pc-windows-x64.exe
             release-assets/FlacCast-Android.apk
