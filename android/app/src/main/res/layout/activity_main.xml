@@ -697,7 +697,7 @@
             </com.google.android.material.card.MaterialCardView>
         </LinearLayout>
 
-        <!-- ===== SHARED REMOTE PC / PEER CONTROL CARD (VISIBLE ON BOTH SEND & RECEIVE TABS!) ===== -->
+        <!-- ===== SPLIT REMOTE PC CONTROL CARD (ADAPTS CLEANLY PER TAB: SEND vs RECEIVE) ===== -->
         <com.google.android.material.card.MaterialCardView
             android:id="@+id/cardPcRemote"
             android:layout_width="match_parent"
@@ -721,10 +721,11 @@
                     android:orientation="horizontal">
 
                     <TextView
+                        android:id="@+id/tvPcRemoteTitle"
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="Remote PC Control (Ed25519)"
+                        android:text="Remote PC Receiver (Phone -> PC)"
                         android:textColor="#38BDF8"
                         android:textSize="14sp"
                         android:textStyle="bold" />
@@ -769,256 +770,240 @@
                     app:backgroundTint="#D97706"
                     app:cornerRadius="10dp" />
 
-                <!-- Full remote controls container (enabled when trusted!) -->
+                <!-- Full remote controls container (split cleanly between SEND & RECEIVE tabs!) -->
                 <LinearLayout
                     android:id="@+id/llPcControlsBody"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="vertical">
 
-                    <!-- Remote Mode Switcher (works even when PC is minimized!) -->
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:text="PC Mode &amp; PC -> Phone Stream (works in background):"
-                        android:textColor="#CBD5E1"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
-
+                    <!-- ===== RECEIVE TAB SECTION: Control PC SENDER (PC -> Phone) ===== -->
                     <LinearLayout
+                        android:id="@+id/llPcRemoteForReceive"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:orientation="horizontal">
+                        android:layout_marginTop="10dp"
+                        android:orientation="vertical"
+                        android:visibility="gone">
 
                         <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnPcStartSendToMe"
-                            android:layout_width="0dp"
-                            android:layout_height="42dp"
-                            android:layout_marginEnd="4dp"
-                            android:layout_weight="1.2"
+                            android:id="@+id/btnPcToggleSend"
+                            android:layout_width="match_parent"
+                            android:layout_height="44dp"
                             android:insetTop="0dp"
                             android:insetBottom="0dp"
                             android:minHeight="0dp"
-                            android:paddingHorizontal="6dp"
                             android:paddingVertical="0dp"
-                            android:text="PC -> Phone"
-                            android:textSize="12sp"
+                            android:text="START PC -> PHONE STREAM"
+                            android:textSize="13sp"
+                            android:textStyle="bold"
                             app:backgroundTint="#16A34A"
-                            app:cornerRadius="8dp" />
+                            app:cornerRadius="10dp" />
 
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnPcStopSend"
-                            style="@style/Widget.Material3.Button.TonalButton"
-                            android:layout_width="0dp"
-                            android:layout_height="42dp"
-                            android:layout_marginHorizontal="4dp"
-                            android:layout_weight="0.9"
-                            android:insetTop="0dp"
-                            android:insetBottom="0dp"
-                            android:minHeight="0dp"
-                            android:paddingHorizontal="6dp"
-                            android:paddingVertical="0dp"
-                            android:text="Stop PC"
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:text="PC Capture Source (works even when PC is minimized):"
+                            android:textColor="#CBD5E1"
                             android:textSize="12sp" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="horizontal">
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnPcSrcNoApo"
+                                style="@style/Widget.Material3.Button.OutlinedButton"
+                                android:layout_width="0dp"
+                                android:layout_height="40dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1.2"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:minHeight="0dp"
+                                android:paddingHorizontal="4dp"
+                                android:paddingVertical="0dp"
+                                android:text="No EqAPO"
+                                android:textSize="11sp" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnPcSrcLoopback"
+                                style="@style/Widget.Material3.Button.OutlinedButton"
+                                android:layout_width="0dp"
+                                android:layout_height="40dp"
+                                android:layout_marginHorizontal="4dp"
+                                android:layout_weight="1"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:minHeight="0dp"
+                                android:paddingHorizontal="4dp"
+                                android:paddingVertical="0dp"
+                                android:text="DAC Loop"
+                                android:textSize="11sp" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnPcSrcMic"
+                                style="@style/Widget.Material3.Button.OutlinedButton"
+                                android:layout_width="0dp"
+                                android:layout_height="40dp"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="0.9"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:minHeight="0dp"
+                                android:paddingHorizontal="4dp"
+                                android:paddingVertical="0dp"
+                                android:text="PC Mic"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/tvPcTxGainLabel"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:text="PC Send Gain (PC -> Phone): 100 %"
+                            android:textColor="#CBD5E1"
+                            android:textSize="12sp" />
+
+                        <SeekBar
+                            android:id="@+id/sbPcTxGain"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:max="200"
+                            android:progress="100" />
+                    </LinearLayout>
+
+                    <!-- ===== SEND TAB SECTION: Control PC RECEIVER (Phone -> PC) ===== -->
+                    <LinearLayout
+                        android:id="@+id/llPcRemoteForSend"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:orientation="vertical">
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnPcModeReceive"
-                            style="@style/Widget.Material3.Button.TonalButton"
-                            android:layout_width="0dp"
-                            android:layout_height="42dp"
-                            android:layout_marginStart="4dp"
-                            android:layout_weight="1.1"
-                            android:insetTop="0dp"
-                            android:insetBottom="0dp"
-                            android:minHeight="0dp"
-                            android:paddingHorizontal="6dp"
-                            android:paddingVertical="0dp"
-                            android:text="PC Receive"
-                            android:textSize="12sp" />
-                    </LinearLayout>
-
-                    <!-- PC Send Source (Bypass Equalizer APO / Endpoint Loopback / Mic) -->
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:orientation="horizontal">
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnPcSrcNoApo"
-                            style="@style/Widget.Material3.Button.OutlinedButton"
-                            android:layout_width="0dp"
+                            android:layout_width="match_parent"
                             android:layout_height="40dp"
-                            android:layout_marginEnd="4dp"
-                            android:layout_weight="1.2"
-                            android:insetTop="0dp"
-                            android:insetBottom="0dp"
-                            android:minHeight="0dp"
-                            android:paddingHorizontal="4dp"
-                            android:paddingVertical="0dp"
-                            android:text="No EqAPO"
-                            android:textSize="11sp" />
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnPcSrcLoopback"
-                            style="@style/Widget.Material3.Button.OutlinedButton"
-                            android:layout_width="0dp"
-                            android:layout_height="40dp"
-                            android:layout_marginHorizontal="4dp"
-                            android:layout_weight="1"
-                            android:insetTop="0dp"
-                            android:insetBottom="0dp"
-                            android:minHeight="0dp"
-                            android:paddingHorizontal="4dp"
-                            android:paddingVertical="0dp"
-                            android:text="DAC Loop"
-                            android:textSize="11sp" />
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnPcSrcMic"
-                            style="@style/Widget.Material3.Button.OutlinedButton"
-                            android:layout_width="0dp"
-                            android:layout_height="40dp"
-                            android:layout_marginStart="4dp"
-                            android:layout_weight="0.9"
-                            android:insetTop="0dp"
-                            android:insetBottom="0dp"
-                            android:minHeight="0dp"
-                            android:paddingHorizontal="4dp"
-                            android:paddingVertical="0dp"
-                            android:text="PC Mic"
-                            android:textSize="11sp" />
-                    </LinearLayout>
-
-                    <!-- PC Send Gain (for PC -> Phone volume!) -->
-                    <TextView
-                        android:id="@+id/tvPcTxGainLabel"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:text="PC Send Gain (PC -> Phone): 100 %"
-                        android:textColor="#CBD5E1"
-                        android:textSize="12sp" />
-
-                    <SeekBar
-                        android:id="@+id/sbPcTxGain"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:max="200"
-                        android:progress="100" />
-
-                    <View
-                        android:layout_width="match_parent"
-                        android:layout_height="1dp"
-                        android:layout_marginVertical="8dp"
-                        android:background="#1F2937" />
-
-                    <!-- PC Output Device (for Phone -> PC) -->
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="PC Output Device (Phone -> PC WASAPI):"
-                        android:textColor="#CBD5E1"
-                        android:textSize="12sp" />
-
-                    <Spinner
-                        android:id="@+id/spPcDevice"
-                        android:layout_width="match_parent"
-                        android:layout_height="42dp"
-                        android:layout_marginTop="4dp"
-                        android:background="#1E293B"
-                        android:paddingHorizontal="8dp" />
-
-                    <TextView
-                        android:id="@+id/tvPcLatencyLabel"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:text="PC Buffer (lag): 25 ms"
-                        android:textColor="#CBD5E1"
-                        android:textSize="12sp" />
-
-                    <SeekBar
-                        android:id="@+id/sbPcLatency"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:max="115"
-                        android:progress="20" />
-
-                    <com.google.android.material.materialswitch.MaterialSwitch
-                        android:id="@+id/swPcAutoJitter"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:checked="true"
-                        android:text="PC Auto Anti-Crackle"
-                        android:textColor="#E2E8F0"
-                        android:textSize="12sp" />
-
-                    <TextView
-                        android:id="@+id/tvPcVolLabel"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:text="PC Output Volume (Phone -> PC): 100 %"
-                        android:textColor="#CBD5E1"
-                        android:textSize="12sp" />
-
-                    <SeekBar
-                        android:id="@+id/sbPcVolume"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:max="200"
-                        android:progress="100" />
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:orientation="horizontal">
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnPcMute"
-                            style="@style/Widget.Material3.Button.TonalButton"
-                            android:layout_width="0dp"
-                            android:layout_height="40dp"
-                            android:layout_marginEnd="6dp"
-                            android:layout_weight="1"
+                            android:layout_marginBottom="10dp"
                             android:insetTop="0dp"
                             android:insetBottom="0dp"
                             android:minHeight="0dp"
                             android:paddingVertical="0dp"
-                            android:text="Mute PC"
-                            android:textSize="11sp" />
+                            android:text="Switch PC to RECEIVE Mode"
+                            android:textSize="12sp"
+                            android:textStyle="bold"
+                            app:cornerRadius="8dp" />
 
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnPcRecord"
-                            style="@style/Widget.Material3.Button.TonalButton"
-                            android:layout_width="0dp"
-                            android:layout_height="40dp"
-                            android:layout_marginEnd="6dp"
-                            android:layout_weight="1.3"
-                            android:insetTop="0dp"
-                            android:insetBottom="0dp"
-                            android:minHeight="0dp"
-                            android:paddingVertical="0dp"
-                            android:text="REC .flac"
-                            android:textSize="11sp" />
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnPcResetStats"
-                            style="@style/Widget.Material3.Button.OutlinedButton"
+                        <!-- PC Output Device (for Phone -> PC) -->
+                        <TextView
                             android:layout_width="wrap_content"
-                            android:layout_height="40dp"
-                            android:insetTop="0dp"
-                            android:insetBottom="0dp"
-                            android:minHeight="0dp"
-                            android:minWidth="0dp"
-                            android:paddingHorizontal="12dp"
-                            android:paddingVertical="0dp"
-                            android:text="Reset"
-                            android:textSize="11sp" />
+                            android:layout_height="wrap_content"
+                            android:text="PC Output Device (Phone -> PC WASAPI):"
+                            android:textColor="#CBD5E1"
+                            android:textSize="12sp" />
+
+                        <Spinner
+                            android:id="@+id/spPcDevice"
+                            android:layout_width="match_parent"
+                            android:layout_height="42dp"
+                            android:layout_marginTop="4dp"
+                            android:background="#1E293B"
+                            android:paddingHorizontal="8dp" />
+
+                        <TextView
+                            android:id="@+id/tvPcLatencyLabel"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:text="PC Buffer (lag): 25 ms"
+                            android:textColor="#CBD5E1"
+                            android:textSize="12sp" />
+
+                        <SeekBar
+                            android:id="@+id/sbPcLatency"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:max="115"
+                            android:progress="20" />
+
+                        <com.google.android.material.materialswitch.MaterialSwitch
+                            android:id="@+id/swPcAutoJitter"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:checked="true"
+                            android:text="PC Auto Anti-Crackle"
+                            android:textColor="#E2E8F0"
+                            android:textSize="12sp" />
+
+                        <TextView
+                            android:id="@+id/tvPcVolLabel"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:text="PC Output Volume (Phone -> PC): 100 %"
+                            android:textColor="#CBD5E1"
+                            android:textSize="12sp" />
+
+                        <SeekBar
+                            android:id="@+id/sbPcVolume"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:max="200"
+                            android:progress="100" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="horizontal">
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnPcMute"
+                                style="@style/Widget.Material3.Button.TonalButton"
+                                android:layout_width="0dp"
+                                android:layout_height="40dp"
+                                android:layout_marginEnd="6dp"
+                                android:layout_weight="1"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:minHeight="0dp"
+                                android:paddingVertical="0dp"
+                                android:text="Mute PC"
+                                android:textSize="11sp" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnPcRecord"
+                                style="@style/Widget.Material3.Button.TonalButton"
+                                android:layout_width="0dp"
+                                android:layout_height="40dp"
+                                android:layout_marginEnd="6dp"
+                                android:layout_weight="1.3"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:minHeight="0dp"
+                                android:paddingVertical="0dp"
+                                android:text="REC .flac"
+                                android:textSize="11sp" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnPcResetStats"
+                                style="@style/Widget.Material3.Button.OutlinedButton"
+                                android:layout_width="wrap_content"
+                                android:layout_height="40dp"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:minHeight="0dp"
+                                android:minWidth="0dp"
+                                android:paddingHorizontal="12dp"
+                                android:paddingVertical="0dp"
+                                android:text="Reset"
+                                android:textSize="11sp" />
+                        </LinearLayout>
                     </LinearLayout>
                 </LinearLayout>
             </LinearLayout>

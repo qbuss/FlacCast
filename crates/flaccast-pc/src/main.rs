@@ -172,8 +172,8 @@ fn main() {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([630.0, 740.0])
-            .with_min_inner_size([540.0, 620.0])
+            .with_inner_size([670.0, 760.0])
+            .with_min_inner_size([580.0, 620.0])
             .with_title("FlacCast PC — Lossless FLAC Streamer & Receiver (Ed25519)"),
         ..Default::default()
     };
@@ -758,30 +758,31 @@ impl FlacCastApp {
                     .small()
                     .color(egui::Color32::from_rgb(165, 175, 190)),
                 );
-                ui.horizontal(|ui| {
-                    let ip_str = if self.local_ips.is_empty() {
-                        "No LAN IP detected".to_string()
-                    } else {
-                        self.local_ips.join("  |  ")
-                    };
-                    ui.label(
+                let ip_str = if self.local_ips.is_empty() {
+                    "No LAN IP detected".to_string()
+                } else {
+                    self.local_ips.join("  |  ")
+                };
+                ui.add(
+                    egui::Label::new(
                         egui::RichText::new(ip_str)
                             .monospace()
                             .strong()
-                            .size(16.0)
+                            .size(15.0)
                             .color(egui::Color32::WHITE),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Apply Port").clicked() {
-                            if let Ok(p) = self.port_text.trim().parse::<u16>() {
-                                if p >= 1024 {
-                                    self.restart_receiver(p);
-                                }
+                    )
+                    .wrap(),
+                );
+                ui.horizontal(|ui| {
+                    ui.label("UDP Port:");
+                    ui.add(egui::TextEdit::singleline(&mut self.port_text).desired_width(64.0));
+                    if ui.button("Apply Port").clicked() {
+                        if let Ok(p) = self.port_text.trim().parse::<u16>() {
+                            if p >= 1024 {
+                                self.restart_receiver(p);
                             }
                         }
-                        ui.add(egui::TextEdit::singleline(&mut self.port_text).desired_width(60.0));
-                        ui.label("UDP Port:");
-                    });
+                    }
                 });
             });
 
@@ -904,6 +905,20 @@ impl FlacCastApp {
                 ui.add_space(4.0);
                 draw_vu_bar(ui, "L", peak_l);
                 draw_vu_bar(ui, "R", peak_r);
+                if stats.active
+                    && !muted
+                    && stats.compression_ratio_pct >= 93.0
+                    && peak_l < 0.001
+                    && peak_r < 0.001
+                {
+                    ui.label(
+                        egui::RichText::new(
+                            "Stream is receiving digital silence (0%) from Android — raise media volume, disable Samsung Dolby Atmos, or test with YouTube (apps like Spotify/Netflix block Android AudioPlaybackCapture).",
+                        )
+                        .small()
+                        .color(egui::Color32::from_rgb(250, 200, 80)),
+                    );
+                }
             });
 
         // Telemetry + .flac recorder

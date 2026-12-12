@@ -12,6 +12,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
 import android.media.MediaRecorder
@@ -139,6 +140,14 @@ class AudioStreamService : Service() {
         )
         startForeground(NOTIF_ID, notif, fgsType)
 
+        val sampleRate = if (systemAudio) {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            val nativeSr = am?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull()
+            if (nativeSr == 44100 || nativeSr == 48000) nativeSr else SAMPLE_RATE
+        } else {
+            SAMPLE_RATE
+        }
+
         val channels = if (systemAudio) 2 else 1
         val channelMask = if (systemAudio) {
             AudioFormat.CHANNEL_IN_STEREO
@@ -147,12 +156,12 @@ class AudioStreamService : Service() {
         }
         val audioFormat = AudioFormat.Builder()
             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-            .setSampleRate(SAMPLE_RATE)
+            .setSampleRate(sampleRate)
             .setChannelMask(channelMask)
             .build()
 
         val minBuf = AudioRecord.getMinBufferSize(
-            SAMPLE_RATE,
+            sampleRate,
             channelMask,
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(blockSize * channels * 2)
@@ -213,7 +222,7 @@ class AudioStreamService : Service() {
             record.setPreferredDevice(preferredMic)
         }
 
-        val handle = NativeStreamer.nativeStart(ip, port, useFlac, SAMPLE_RATE, channels, blockSize)
+        val handle = NativeStreamer.nativeStart(ip, port, useFlac, sampleRate, channels, blockSize)
         if (handle == 0L) {
             record.release()
             failAndStop("Invalid target address: $ip:$port")

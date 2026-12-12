@@ -80,13 +80,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnToggleDuplexMic: MaterialButton
     private lateinit var tvDuplexMicStats: TextView
 
-    // Shared Remote PC Control views
+    // Split Remote PC Control views (SEND -> PC Receiver settings, RECEIVE -> PC Sender controls)
+    private lateinit var tvPcRemoteTitle: TextView
     private lateinit var btnPcSync: MaterialButton
     private lateinit var tvPcRemoteStatus: TextView
     private lateinit var btnRequestTrust: MaterialButton
     private lateinit var llPcControlsBody: LinearLayout
-    private lateinit var btnPcStartSendToMe: MaterialButton
-    private lateinit var btnPcStopSend: MaterialButton
+    private lateinit var llPcRemoteForSend: LinearLayout
+    private lateinit var llPcRemoteForReceive: LinearLayout
+    private lateinit var btnPcToggleSend: MaterialButton
     private lateinit var btnPcModeReceive: MaterialButton
     private lateinit var btnPcSrcNoApo: MaterialButton
     private lateinit var btnPcSrcLoopback: MaterialButton
@@ -133,6 +135,8 @@ class MainActivity : AppCompatActivity() {
     private var pcDevices: List<String> = emptyList()
     private var pcMuted = false
     private var pcRecording = false
+    private var pcTxRunning = false
+    private var pcMode = "receive"
     private var pcPeerPub = ""
     private var pcPeerName = "PC"
     private var pcConnected = false
@@ -264,12 +268,14 @@ class MainActivity : AppCompatActivity() {
         btnToggleDuplexMic = findViewById(R.id.btnToggleDuplexMic)
         tvDuplexMicStats = findViewById(R.id.tvDuplexMicStats)
 
+        tvPcRemoteTitle = findViewById(R.id.tvPcRemoteTitle)
         btnPcSync = findViewById(R.id.btnPcSync)
         tvPcRemoteStatus = findViewById(R.id.tvPcRemoteStatus)
         btnRequestTrust = findViewById(R.id.btnRequestTrust)
         llPcControlsBody = findViewById(R.id.llPcControlsBody)
-        btnPcStartSendToMe = findViewById(R.id.btnPcStartSendToMe)
-        btnPcStopSend = findViewById(R.id.btnPcStopSend)
+        llPcRemoteForSend = findViewById(R.id.llPcRemoteForSend)
+        llPcRemoteForReceive = findViewById(R.id.llPcRemoteForReceive)
+        btnPcToggleSend = findViewById(R.id.btnPcToggleSend)
         btnPcModeReceive = findViewById(R.id.btnPcModeReceive)
         btnPcSrcNoApo = findViewById(R.id.btnPcSrcNoApo)
         btnPcSrcLoopback = findViewById(R.id.btnPcSrcLoopback)
@@ -530,23 +536,24 @@ class MainActivity : AppCompatActivity() {
             ).show()
         }
 
-        // 1-Tap: Start PC -> This Phone streaming (even if PC is minimized in background!)
+        // Dedicated RECEIVE-tab toggle: Start or Stop PC -> This Phone streaming (works in background!)
         // Keeps tablet Microphone stream alive if already running in Full-Duplex!
-        btnPcStartSendToMe.setOnClickListener {
-            val rxPort = etRxPort.text?.toString()?.trim()?.toIntOrNull()?.coerceIn(1024, 65535) ?: 55100
-            if (AudioStreamService.telemetry.running && activeStreamIsSystemAudio) {
-                stopSendService()
+        btnPcToggleSend.setOnClickListener {
+            if (pcTxRunning) {
+                sendPcControlCommand("tx_start=0", userInitiated = true)
+            } else {
+                val rxPort = etRxPort.text?.toString()?.trim()?.toIntOrNull()?.coerceIn(1024, 65535) ?: 55100
+                if (AudioStreamService.telemetry.running && activeStreamIsSystemAudio) {
+                    stopSendService()
+                }
+                if (!AudioReceiveService.telemetry.listening) {
+                    requestNotifAndStartReceive()
+                }
+                sendPcControlCommand("mode=send\ntx_target=self:$rxPort\ntx_start=1", userInitiated = true)
             }
-            if (!AudioReceiveService.telemetry.listening) {
-                requestNotifAndStartReceive()
-            }
-            sendPcControlCommand("mode=send\ntx_target=self:$rxPort\ntx_start=1", userInitiated = true)
         }
 
-        btnPcStopSend.setOnClickListener {
-            sendPcControlCommand("tx_start=0", userInitiated = true)
-        }
-
+        // Dedicated SEND-tab button: Switch PC into RECEIVE mode (stops any PC -> Phone send)
         btnPcModeReceive.setOnClickListener {
             sendPcControlCommand("mode=receive", userInitiated = true)
         }
@@ -870,6 +877,8 @@ class MainActivity : AppCompatActivity() {
 
         pcMuted = mute
         pcRecording = rec
+        pcTxRunning = txRunning
+        pcMode = mode
 
         updatingPcUiFromRemote = true
         try {
@@ -887,6 +896,28 @@ class MainActivity : AppCompatActivity() {
 
             btnRequestTrust.visibility = if (pcAuthTrusted) View.GONE else View.VISIBLE
             llPcControlsBody.alpha = if (pcAuthTrusted) 1.0f else 0.55f
+
+            // Live-reflect PC Sender state on RECEIVE tab (never gets stuck on one color!)
+            if (pcTxRunning) {
+                btnPcToggleSend.text = "STOP PC -> PHONE STREAM"
+                btnPcToggleSend.setBackgroundColor(Color.parseColor("#DC2626"))
+                btnPcToggleSend.setTextColor(Color.WHITE)
+            } else {
+                btnPcToggleSend.text = "START PC -> PHONE STREAM"
+                btnPcToggleSend.setBackgroundColor(Color.parseColor("#16A34A"))
+                btnPcToggleSend.setTextColor(Color.WHITE)
+            }
+
+            // Live-reflect PC Receiver readiness on SEND tab
+            if (!pcTxRunning && pcMode == "receive") {
+                btnPcModeReceive.text = "PC Ready (RECEIVE Mode)"
+                btnPcModeReceive.setBackgroundColor(Color.parseColor("#1E3A5F"))
+                btnPcModeReceive.setTextColor(Color.parseColor("#7DD3FC"))
+            } else {
+                btnPcModeReceive.text = "Switch PC to RECEIVE Mode"
+                btnPcModeReceive.setBackgroundColor(Color.parseColor("#0284C7"))
+                btnPcModeReceive.setTextColor(Color.WHITE)
+            }
 
             highlightSourceButton(btnPcSrcNoApo, txSrc == "process_loopback")
             highlightSourceButton(btnPcSrcLoopback, txSrc == "endpoint_loopback")
@@ -956,6 +987,16 @@ class MainActivity : AppCompatActivity() {
         panelReceive.visibility = if (tab == Tab.RECEIVE) View.VISIBLE else View.GONE
         panelTrust.visibility = if (tab == Tab.TRUST) View.VISIBLE else View.GONE
         cardPcRemote.visibility = if (tab == Tab.TRUST) View.GONE else View.VISIBLE
+
+        if (tab == Tab.SEND) {
+            tvPcRemoteTitle.text = "Remote PC Receiver (Phone -> PC)"
+            llPcRemoteForSend.visibility = View.VISIBLE
+            llPcRemoteForReceive.visibility = View.GONE
+        } else if (tab == Tab.RECEIVE) {
+            tvPcRemoteTitle.text = "Remote PC Sender (PC -> Phone)"
+            llPcRemoteForSend.visibility = View.GONE
+            llPcRemoteForReceive.visibility = View.VISIBLE
+        }
 
         styleTabBtn(btnModeSend, tab == Tab.SEND)
         styleTabBtn(btnModeReceive, tab == Tab.RECEIVE)
@@ -1192,7 +1233,11 @@ class MainActivity : AppCompatActivity() {
             btnToggleDuplexMic.setBackgroundColor(Color.parseColor("#DC2626"))
             val rttStr = if (sendT.rttMs >= 0) String.format(Locale.US, "%.1f ms", sendT.rttMs) else "—"
             val peakNote = if (sendT.inputPeakPct == 0 && sendT.packetsSent > 150) {
-                "0% (silence — check mic / app audio)"
+                if (activeStreamIsSystemAudio) {
+                    "0% (SILENCE! Turn up media vol, disable Dolby Atmos, or test YouTube — Spotify/DRM apps block Android capture)"
+                } else {
+                    "0% (SILENCE — try another mic or raise Mic Input Boost)"
+                }
             } else {
                 "${sendT.inputPeakPct}%"
             }
